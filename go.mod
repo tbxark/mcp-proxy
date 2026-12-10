@@ -4,7 +4,7 @@ go 1.26.8
 
 require (
 	github.com/go-sphere/confstore v0.0.6
-	github.com/mark3labs/mcp-go v1.6.0
+	github.com/mark3labs/mcp-go v1.8.0
 	github.com/tbxark/optional-go v0.0.2
 	golang.org/x/sync v0.25.0
 )

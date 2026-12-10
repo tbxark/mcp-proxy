@@ -1,6 +1,9 @@
 name: Build and Publish Docker Image
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -18,7 +21,7 @@ jobs:
       - name: Build and push Docker image
         uses: TBXark/docker-action@master
         with:
-          version: ${{ github.event.inputs.version || 'latest' }}
+          version: ${{ github.event.inputs.version || github.ref_name }}
           docker_registry: ghcr.io
           docker_username: ${{ github.actor }}
           docker_password: ${{ secrets.GITHUB_TOKEN }}
