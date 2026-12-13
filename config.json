@@ -1,53 +1,30 @@
+
 {
   "mcpProxy": {
-    "baseURL": "https://mcp.example.com",
+    "baseURL": "http://localhost:9090",
     "addr": ":9090",
-    "name": "MCP Proxy",
+    "name": "Roblox MCP Gateway",
     "version": "1.0.0",
     "type": "streamable-http",
     "options": {
-      "panicIfInvalid": false,
       "logEnabled": true,
-      "authTokens": [
-        "DefaultTokens"
-      ]
+      "panicIfInvalid": false
     }
   },
   "mcpServers": {
-    "github": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-github"
-      ],
-      "env": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>"
-      },
+    "rustudio": {
+      "url": "${RUSTUDIO_MCP_URL}",
+      "transportType": "streamable-http",
       "options": {
-        "toolFilter": {
-          "mode": "block",
-          "list": [
-            "create_or_update_file"
-          ]
-        }
+        "autoReconnect": true
       }
     },
-    "fetch": {
-      "command": "uvx",
-      "args": [
-        "mcp-server-fetch"
-      ],
+    "forgeui": {
+      "url": "https://forgegui.com/mcp",
+      "transportType": "streamable-http",
       "options": {
-        "panicIfInvalid": true,
-        "logEnabled": false,
-        "authTokens": [
-          "SpecificTokens"
-        ]
+        "autoReconnect": true
       }
-    },
-    "amap": {
-      "transportType": "sse",
-      "url": "https://mcp.amap.com/sse?key=<YOUR_TOKEN>"
     }
   }
 }
