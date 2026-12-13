@@ -2,6 +2,8 @@ version: 2
 builds:
   - id: mcp-proxy
     main: .
+    env:
+      - CGO_ENABLED=0
     binary: mcp-proxy
     ldflags:
       - -s -w -X main.BuildVersion={{.Version}}
