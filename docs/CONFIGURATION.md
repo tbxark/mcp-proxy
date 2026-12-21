@@ -66,6 +66,11 @@ This project uses the JSON configuration below.
       "oauth": {
         "scopes": []
       }
+    },
+    "healthvietnam": {
+      // public read-only streamable-http client (no API key or OAuth required)
+      "url": "https://healthvietnam.com/mcp",
+      "transportType": "streamable-http"
     }
   }
 }
