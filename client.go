@@ -38,14 +38,14 @@ const (
 )
 
 type Client struct {
-	name            string
-	needManualStart bool
-	options         *OptionsV2
-	health          atomic.Int32
+	name    string
+	options *OptionsV2
+	health  atomic.Int32
 	// requestTimeout bounds one forwarded request. It is only set for stdio
-	// downstreams: the sse and streamable-http clients carry their timeout
-	// inside the transport, but the stdio transport has no equivalent, so the
-	// bound has to be applied to the context of each call instead.
+	// downstreams, and for streamable-http ones with forwardElicitation: the sse
+	// and streamable-http clients carry their timeout inside the transport, but
+	// the stdio transport has no equivalent, and the one of streamable-http
+	// would also count the time a person takes to answer.
 	requestTimeout time.Duration
 
 	// clientConf is the parsed transport config. It is kept so a dropped
@@ -112,6 +112,14 @@ type Client struct {
 	// passed; see retire.
 	retiredMu sync.Mutex
 	retired   map[*client.Client]*time.Timer
+
+	// calls holds the requests in progress on a downstream that may ask
+	// something meanwhile, and parked the ones that wait for a modern caller to
+	// return with its answer. See elicitation.go.
+	callsMu  sync.Mutex
+	calls    map[*forwardedCall]struct{}
+	parkedMu sync.Mutex
+	parked   map[string]parkedCall
 }
 
 func (c *Client) Health() clientHealth {
@@ -147,6 +155,9 @@ func sseClientOptions(conf *SSEMCPClientConfig) []transport.ClientOption {
 
 func streamableClientOptions(conf *StreamableMCPClientConfig) []transport.StreamableHTTPCOption {
 	options := []transport.StreamableHTTPCOption{transport.WithHTTPHeaders(mcpHTTPHeaders(conf.Headers))}
+	if conf.httpClient != nil {
+		options = append(options, transport.WithHTTPBasicClient(conf.httpClient))
+	}
 	if conf.Timeout > 0 {
 		options = append(options, transport.WithHTTPTimeout(time.Duration(conf.Timeout)))
 	}
@@ -167,8 +178,16 @@ func newMCPClient(name string, conf *MCPClientConfigV2) (*Client, error) {
 	switch v := clientInfo.(type) {
 	case *StdioMCPClientConfig:
 		c.requestTimeout = time.Duration(v.Timeout)
-	case *SSEMCPClientConfig, *StreamableMCPClientConfig:
-		c.needManualStart = true
+	case *StreamableMCPClientConfig:
+		if c.bridgesElicitation() {
+			c.requestTimeout = time.Duration(v.Timeout)
+			v.Timeout = 0
+			v.httpClient = elicitationHTTPClient()
+		}
+	case *SSEMCPClientConfig:
+		if c.options.forwardElicitation() {
+			slog.Warn("forwardElicitation has no effect on an sse downstream", "client", name)
+		}
 	}
 	// The first transport is built here: for stdio that spawns the subprocess,
 	// so a missing command fails at startup rather than on first use.
@@ -187,8 +206,18 @@ func newMCPClient(name string, conf *MCPClientConfigV2) (*Client, error) {
 // It is called once at construction and again on every reconnect, so a dead
 // backend (closed Obsidian, crashed stdio server) is replaced rather than
 // reused.
+//
+// Input requests of a modern downstream are left to the caller; see
+// elicitation.go.
 func (c *Client) buildRawClient(extra ...client.ClientOption) (*client.Client, error) {
-	return newRawClient(c.name, c.clientConf, extra...)
+	extra = append(extra, client.WithManualInputRoundTrips())
+	if !c.bridgesElicitation() {
+		return newRawClient(c.name, c.clientConf, extra...)
+	}
+	handler := &elicitationHandler{client: c}
+	raw, err := newRawClient(c.name, c.clientConf, append(extra, client.WithElicitationHandler(handler))...)
+	handler.raw = raw
+	return raw, err
 }
 
 // newRawClient builds an mcp-go client for one parsed transport config. It is
@@ -203,20 +232,11 @@ func newRawClient(name string, conf any, extra ...client.ClientOption) (*client.
 		for kk, vv := range v.Env {
 			envs = append(envs, fmt.Sprintf("%s=%s", kk, vv))
 		}
-		var raw *client.Client
-		if len(extra) == 0 {
-			var err error
-			raw, err = client.NewStdioMCPClient(v.Command, envs, v.Args...)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			stdioTransport := transport.NewStdioWithOptions(v.Command, envs, v.Args)
-			if err := stdioTransport.Start(context.Background()); err != nil {
-				return nil, fmt.Errorf("failed to start stdio transport: %w", err)
-			}
-			raw = client.NewClient(stdioTransport, extra...)
+		stdioTransport := transport.NewStdioWithOptions(v.Command, envs, v.Args)
+		if err := stdioTransport.Start(context.Background()); err != nil {
+			return nil, fmt.Errorf("failed to start stdio transport: %w", err)
 		}
+		raw := client.NewClient(stdioTransport, extra...)
 		drainStderr(name, raw)
 		return raw, nil
 	case *SSEMCPClientConfig:
@@ -308,12 +328,11 @@ func (c *Client) connect(ctx context.Context, clientInfo mcp.Implementation, mcp
 	// Start is given the long-lived context, not a bounded one: mcp-go's SSE
 	// transport ties its event stream to the context Start receives, and stdio
 	// stores it for request handling, so a deadline there would tear the
-	// session down as soon as it elapsed.
-	if c.needManualStart {
-		if err := raw.Start(ctx); err != nil {
-			c.forget(raw)
-			return oauthAwareError(c.name, err)
-		}
+	// session down as soon as it elapsed. A stdio transport already runs, but
+	// Start is also what connects the client to what the downstream sends.
+	if err := raw.Start(ctx); err != nil {
+		c.forget(raw)
+		return oauthAwareError(c.name, err)
 	}
 
 	// Initialize is a request/response, so it is bounded: a downstream that
@@ -330,6 +349,9 @@ func (c *Client) connect(ctx context.Context, clientInfo mcp.Implementation, mcp
 		Experimental: make(map[string]any),
 		Roots:        nil,
 		Sampling:     nil,
+	}
+	if c.bridgesElicitation() {
+		initRequest.Params.Capabilities.Elicitation = everyElicitationMode()
 	}
 	initResult, err := raw.Initialize(initCtx, initRequest)
 	if err != nil {
@@ -455,11 +477,9 @@ func (c *Client) retryPinnedLegacy(ctx, initCtx context.Context, raw *client.Cli
 	fallback.OnNotification(func(n mcp.JSONRPCNotification) {
 		c.onDownstreamNotification(fallback, n)
 	})
-	if c.needManualStart {
-		if err := fallback.Start(ctx); err != nil {
-			c.forget(fallback)
-			return fallback, nil, oauthAwareError(c.name, err)
-		}
+	if err := fallback.Start(ctx); err != nil {
+		c.forget(fallback)
+		return fallback, nil, oauthAwareError(c.name, err)
 	}
 	initResult, err := fallback.Initialize(initCtx, initRequest)
 	if err != nil {
@@ -744,30 +764,48 @@ func (c *Client) recoverSession(raw *client.Client, err error) *client.Client {
 
 // forward sends one request to the live downstream, bounded by requestTimeout
 // when one is configured, and retries it once on a rebuilt connection if the
-// first attempt found the session lost (see recoverSession).
+// first attempt found the session lost (see recoverSession). A call that already
+// asked the user something did run, whatever its failure looks like, so it is not
+// repeated.
 func forward[T any](ctx context.Context, c *Client, do func(context.Context, *client.Client) (T, error)) (T, error) {
 	var zero T
 	cl := c.getClient()
 	if cl == nil {
 		return zero, errors.New("downstream is not connected")
 	}
-	callCtx, cancel := c.withRequestTimeout(ctx)
-	result, err := do(callCtx, cl)
-	cancel()
+	result, err := attempt(ctx, c, cl, do)
 	if err == nil {
 		return result, nil
 	}
+	if call := forwardedCallFrom(ctx); call != nil && call.asked.Load() {
+		return result, redactURLCredentials(err)
+	}
 	if live := c.recoverSession(cl, err); live != nil {
-		retryCtx, retryCancel := c.withRequestTimeout(ctx)
-		defer retryCancel()
-		result, err = do(retryCtx, live)
+		result, err = attempt(ctx, c, live, do)
 	}
 	return result, redactURLCredentials(err)
 }
 
+// attempt sends one request on cl, bounded by requestTimeout.
+func attempt[T any](ctx context.Context, c *Client, cl *client.Client, do func(context.Context, *client.Client) (T, error)) (T, error) {
+	if call := forwardedCallFrom(ctx); call != nil {
+		// forwardWithQuestions bounds this one, because only it knows when the
+		// downstream waits for an answer.
+		defer c.track(call, cl)()
+		result, err := do(ctx, cl)
+		if _, stdio := c.clientConf.(*StdioMCPClientConfig); stdio {
+			time.Sleep(questionGrace)
+		}
+		return result, err
+	}
+	ctx, cancel := c.withRequestTimeout(ctx)
+	defer cancel()
+	return do(ctx, cl)
+}
+
 // withRequestTimeout bounds ctx by the configured per-request timeout when one
-// is set (stdio only), so every forwarded method - not just tool calls - can
-// abandon a stalled request instead of occupying the single shared channel.
+// is set, so every forwarded method - not just tool calls - can abandon a
+// stalled request instead of occupying the single shared channel.
 func (c *Client) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.requestTimeout <= 0 {
 		return ctx, func() {}
@@ -862,14 +900,14 @@ func redactURLCredentials(err error) error {
 // occupied. The keepalive ping then gets no reply either, and after
 // pingFailureThreshold probes the client is marked unhealthy and stays there —
 // the whole downstream is lost to every caller, not just the one that made the
-// wedging call. sse and streamable-http already bound this inside their
-// transports, so requestTimeout is left zero for them and the caller's context
-// is forwarded unchanged.
+// wedging call. sse and streamable-http bound this inside their transports; see
+// requestTimeout for the exception.
 //
 // A call that finds the downstream's session lost is retried once on a rebuilt
 // connection when autoReconnect is on; see recoverSession for why that is safe.
 func (c *Client) callTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return forward(ctx, c, func(ctx context.Context, cl *client.Client) (*mcp.CallToolResult, error) {
+	return forwardWithQuestions(ctx, c, request.Params.Meta, request.Params.MultiRoundTripParams, (*server.InputRequestBuilder).ToolResult, func(ctx context.Context, cl *client.Client, roundTrip mcp.MultiRoundTripParams) (*mcp.CallToolResult, error) {
+		request.Params.MultiRoundTripParams = roundTrip
 		request.Params.Meta = stripHopMeta(request.Params.Meta)
 		return cl.CallTool(ctx, request)
 	})
@@ -1029,8 +1067,14 @@ func (c *Client) startPingTask(ctx context.Context) {
 			slog.Debug("Context done, stopping ping", "client", c.name)
 			return
 		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 			raw := c.getClient()
+			if c.awaitsAnswer(raw) {
+				// The downstream waits for a person. A single-threaded one
+				// answers nothing else until then, and must not be rebuilt
+				// under the question.
+				continue
+			}
+			pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 			err := c.probe(pingCtx, raw)
 			cancel()
 			if ctx.Err() != nil {
@@ -1408,7 +1452,8 @@ func (c *Client) addPromptsToServer(ctx context.Context, mcpServer *server.MCPSe
 			// unanswered prompt wedges the whole route exactly as an unanswered
 			// tool call would.
 			prompts = append(prompts, server.ServerPrompt{Prompt: prompt, Handler: func(ctx context.Context, request mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-				return forward(ctx, c, func(ctx context.Context, live *client.Client) (*mcp.GetPromptResult, error) {
+				return forwardWithQuestions(ctx, c, request.Params.Meta, request.Params.MultiRoundTripParams, (*server.InputRequestBuilder).PromptResult, func(ctx context.Context, live *client.Client, roundTrip mcp.MultiRoundTripParams) (*mcp.GetPromptResult, error) {
+					request.Params.MultiRoundTripParams = roundTrip
 					request.Params.Meta = stripHopMeta(request.Params.Meta)
 					return live.GetPrompt(ctx, request)
 				})
@@ -1521,7 +1566,11 @@ func (c *Client) readResource(ctx context.Context, request mcp.ReadResourceReque
 	if !c.resourceReadAllowed(request.Params.URI) {
 		return nil, fmt.Errorf("resource %q is not available", request.Params.URI)
 	}
-	readResource, err := forward(ctx, c, func(ctx context.Context, cl *client.Client) (*mcp.ReadResourceResult, error) {
+	// mcp-go's resource handlers return contents only, so there is no way to
+	// tell a modern caller that this read needs input. No capability is declared
+	// for it either, so a modern downstream has no reason to ask.
+	readResource, err := forwardWithQuestions(ctx, c, request.Params.Meta, request.Params.MultiRoundTripParams, nil, func(ctx context.Context, cl *client.Client, roundTrip mcp.MultiRoundTripParams) (*mcp.ReadResourceResult, error) {
+		request.Params.MultiRoundTripParams = roundTrip
 		request.Params.Meta = stripHopMeta(request.Params.Meta)
 		return cl.ReadResource(ctx, request)
 	})
@@ -1599,11 +1648,17 @@ func newMCPServer(name string, serverConfig *MCPProxyConfigV2, clientConfig *MCP
 			server.WithSSEDisableLocalhostProtection(true),
 		)
 	case MCPServerTypeStreamable:
-		handler = server.NewStreamableHTTPServer(
-			mcpServer,
+		httpOpts := []server.StreamableHTTPOption{
 			server.WithStateLess(true),
 			server.WithDisableLocalhostProtection(true),
-		)
+		}
+		if clientConfig.Options.forwardElicitation() {
+			httpOpts = append(httpOpts,
+				server.WithSessionIdManager(&callerSessionIDs{}),
+				server.WithSessionIdleTTL(callerSessionTTL),
+			)
+		}
+		handler = server.NewStreamableHTTPServer(mcpServer, httpOpts...)
 	default:
 		return nil, fmt.Errorf("unknown server type: %s", serverConfig.Type)
 	}

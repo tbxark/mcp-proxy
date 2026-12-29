@@ -124,9 +124,54 @@ restart. Two limitations apply: a legacy `streamable-http` downstream only
 delivers notifications that ride on an in-flight request's response stream,
 and mcp-go-based downstreams older than v1.2.0 never send list_changed to
 modern streamable sessions, so for those the catalog still only refreshes on
-reconnect. Progress and logging
-notifications, and server-initiated sampling, elicitation, and roots requests,
-are not forwarded.
+reconnect. Progress and logging notifications are not forwarded.
+
+### Questions from a server
+
+A tool or prompt can need something from the user before it can finish: a
+confirmation, a missing value, or a page to open. The proxy passes such a
+question to the caller whose request caused it, and the answer back.
+
+- **A server and a client on protocol version 2026-07-28** need no configuration.
+  The server answers the call with what it needs, and the client repeats the call
+  with the answers. Each request tells the server what its own caller supports:
+  elicitation, sampling and roots.
+- **When either side is on an older version**, set `options.forwardElicitation`. It
+  covers elicitation only, both forms and URLs, for `stdio` and `streamable-http`
+  servers. It is off by default because an older server sends its questions over the
+  connection that all callers share, and learns what its client supports once, for
+  every caller: a server that would have managed without a question now asks it, and
+  a caller that cannot be asked gets an error.
+
+With `forwardElicitation`:
+
+- **Clients on an older version** can be asked over `streamable-http`, not over
+  `sse`. They are asked on the response stream of their own request. The route
+  gives them a session ID for this and remembers what they support for eight hours
+  after their last request. Later, or after a restart of the proxy, they have to connect
+  again before they can be asked; everything else keeps working.
+- **Clients on 2026-07-28** get the question of an older server as the result of
+  their call. The call to the server stays open until they return with the answer,
+  for 10 minutes at most, and they have to return to the same proxy process. On
+  `stdio` a call that waits like this also holds up the questions of other callers,
+  see below.
+- **On `stdio`** nothing in the question of an older server says which call it
+  belongs to. It is passed on while a single call is in progress on that server, and
+  refused with an error while there are several, because it could reach the wrong
+  user. This relies on the server to ask only on behalf of a call that it has not
+  answered yet.
+- **On `streamable-http`** an older server has to ask on the response stream of the call,
+  which is what ties the question to its caller. In the TypeScript SDK that means passing
+  `relatedRequestId`; a question sent without it goes to a stream that the proxy does not
+  open, and the call hangs until its `timeout`, or for good if none is set.
+- **`timeout`** bounds how long the server may be silent. The time a question is
+  open does not count, and the timeout starts afresh after the answer. A `stdio`
+  call that runs into the timeout is not cancelled: until the server answers it,
+  questions of later calls are refused.
+- **A client on an older version that disconnects** withdraws its question, and its call
+  is cancelled (on `stdio` it is left to finish).
+
+Questions while a resource is read need an older version on both sides.
 
 ## oauth
 
@@ -239,6 +284,9 @@ the old one once the sign-in is approved.
   retried once on the new connection, which is safe because the server refused it before
   any handler ran. Without `autoReconnect` the client is reported unhealthy right away and
   stays unhealthy until the proxy is restarted.
+- `forwardElicitation` (bool, default `false`): Pass on a question that the server asks
+  the user during a call even if the server or the client is older than protocol version
+  2026-07-28. See [Questions from a server](#questions-from-a-server).
 
 Notes:
 
@@ -246,9 +294,9 @@ Notes:
 - `mcpProxy.options.toolFilter`, `resourceFilter` and `promptFilter` likewise serve as the
   default filters if a server omits them; a per-server filter replaces the inherited one
   entirely. The other `mcpProxy.options` values (`panicIfInvalid`, `logEnabled`,
-  `pingInterval`, `autoReconnect`, `reconnectInterval`) are defaults for servers that omit
-  them, so a fleet-wide setting can be declared once. `disabled` is per-server only;
-  setting it on `mcpProxy.options` is rejected.
+  `pingInterval`, `autoReconnect`, `reconnectInterval`, `forwardElicitation`) are defaults
+  for servers that omit them, so a fleet-wide setting can be declared once. `disabled` is
+  per-server only; setting it on `mcpProxy.options` is rejected.
 - To discover tool names for filtering, start without a filter and check logs for lines
   like `<server> Adding tool <name>`. Resources, templates and prompts are logged the
   same way (`Adding resource`, `Adding resource template`, `Adding prompt`) at debug level.

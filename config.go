@@ -69,6 +69,10 @@ type StreamableMCPClientConfig struct {
 	Headers map[string]string  `json:"headers"`
 	Timeout Duration           `json:"timeout"`
 	OAuth   *OAuthClientConfig `json:"oauth,omitempty"`
+
+	// httpClient replaces mcp-go's default HTTP client when set. It is not
+	// part of the config schema; see elicitationHTTPClient.
+	httpClient *nethttp.Client
 }
 
 // OAuthClientConfig configures mcp-proxy as an OAuth client of a downstream
@@ -153,6 +157,12 @@ func (o *OptionsV2) autoReconnect() bool {
 	return o != nil && o.AutoReconnect.OrElse(false)
 }
 
+// forwardElicitation reports whether questions are passed on although one side
+// is older than 2026-07-28. It is nil-safe for the same reason as autoReconnect.
+func (o *OptionsV2) forwardElicitation() bool {
+	return o != nil && o.ForwardElicitation.OrElse(false)
+}
+
 // panicIfInvalid reports whether a failed start is fatal for the process. It is
 // nil-safe for the same reason as autoReconnect.
 func (o *OptionsV2) panicIfInvalid() bool {
@@ -223,6 +233,13 @@ type OptionsV2 struct {
 	// ReconnectInterval is the gap between connection attempts while a
 	// downstream is unreachable. Defaults to 15s when unset.
 	ReconnectInterval Duration `json:"reconnectInterval,omitempty"`
+	// ForwardElicitation passes on questions to the user when the downstream or
+	// the caller predates 2026-07-28; between two modern sides it takes no
+	// option. It is off by default, because an older downstream learns what its
+	// client supports once for the shared connection: a server that would have
+	// done without for a caller that cannot be asked asks it anyway. See
+	// docs/CONFIGURATION.md.
+	ForwardElicitation optional.Field[bool] `json:"forwardElicitation"`
 }
 
 type MCPProxyConfigV2 struct {
@@ -616,6 +633,9 @@ func load(path string, insecure, expandEnv bool, httpHeaders string, httpTimeout
 		}
 		if clientConfig.Options.ReconnectInterval == 0 {
 			clientConfig.Options.ReconnectInterval = conf.McpProxy.Options.ReconnectInterval
+		}
+		if !clientConfig.Options.ForwardElicitation.Present() {
+			clientConfig.Options.ForwardElicitation = conf.McpProxy.Options.ForwardElicitation
 		}
 		if clientConfig.Options.ToolFilter == nil {
 			clientConfig.Options.ToolFilter = conf.McpProxy.Options.ToolFilter

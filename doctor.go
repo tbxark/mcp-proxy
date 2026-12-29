@@ -220,12 +220,10 @@ func checkServerLive(res *doctorResult, conf *MCPClientConfigV2) {
 	ctx, cancel := context.WithTimeout(context.Background(), doctorLiveTimeout)
 	defer cancel()
 
-	if mcpClient.needManualStart {
-		if err := mcpClient.client.Start(ctx); err != nil {
-			res.ok = false
-			res.live = liveFailureMessage(res.name, err)
-			return
-		}
+	if err := mcpClient.client.Start(ctx); err != nil {
+		res.ok = false
+		res.live = liveFailureMessage(res.name, err)
+		return
 	}
 
 	initRequest := mcp.InitializeRequest{}

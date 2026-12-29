@@ -10,9 +10,12 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -25,11 +28,43 @@ import (
 // and prompts so that ListTools/ListPrompts return a NextCursor.
 const paginationLimit = 2
 
+// legacyEnv makes the server one that predates protocol version 2026-07-28.
+const legacyEnv = "MCP_PROXY_TEST_LEGACY"
+
 func main() {
-	if err := server.ServeStdio(newServer()); err != nil && !errors.Is(err, context.Canceled) {
+	if err := serve(newServer()); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "stdio-server: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func serve(s *server.MCPServer) error {
+	if os.Getenv(legacyEnv) == "" {
+		return server.ServeStdio(s)
+	}
+	return server.NewStdioServer(s).Listen(context.Background(), withoutDiscover(os.Stdin), os.Stdout)
+}
+
+// withoutDiscover renames server/discover, with which a client finds out about
+// 2026-07-28, to a method the server does not know. mcp-go has no option to
+// leave that version out over stdio.
+func withoutDiscover(stdin io.Reader) io.Reader {
+	reader, writer := io.Pipe()
+	go func() {
+		lines := bufio.NewReader(stdin)
+		for {
+			line, err := lines.ReadBytes('\n')
+			line = bytes.Replace(line, []byte(`"server/discover"`), []byte(`"server/unknown"`), 1)
+			if _, wErr := writer.Write(line); wErr != nil {
+				return
+			}
+			if err != nil {
+				_ = writer.CloseWithError(err)
+				return
+			}
+		}
+	}()
+	return reader
 }
 
 func newServer() *server.MCPServer {
@@ -149,6 +184,41 @@ func addTools(s *server.MCPServer) {
 		mcp.NewTool("fail", mcp.WithDescription("Always fail with a tool error")),
 		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError("intentional tool failure"), nil
+		},
+	)
+
+	// approve asks the user before it answers. mcp-go turns the input request
+	// into an elicitation/create request for a client that predates it.
+	s.AddTool(
+		mcp.NewTool("approve",
+			mcp.WithDescription("Ask the user to approve something"),
+			mcp.WithString("what", mcp.Required()),
+		),
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			what := request.GetString("what", "")
+			answer := server.ElicitationResponse(request.Params.InputResponses, "approval")
+			if answer == nil {
+				return server.NewInputRequestBuilder("").Elicit("approval", mcp.ElicitationParams{
+					Message: what,
+					RequestedSchema: map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"by": map[string]any{"type": "string"}},
+					},
+				}).ToolResult(), nil
+			}
+			content, _ := answer.Content.(map[string]any)
+			return mcp.NewToolResultText(fmt.Sprintf("%s: %s by %v", what, answer.Action, content["by"])), nil
+		},
+	)
+
+	// grow adds a tool, which mcp-go announces with tools/list_changed.
+	s.AddTool(
+		mcp.NewTool("grow", mcp.WithDescription("Register the tool grown")),
+		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			s.AddTool(mcp.NewTool("grown"), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return mcp.NewToolResultText("grown"), nil
+			})
+			return mcp.NewToolResultText("ok"), nil
 		},
 	)
 
