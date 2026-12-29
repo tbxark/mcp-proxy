@@ -418,14 +418,15 @@ func TestLoadInheritsProxyOptions(t *testing.T) {
 				"logEnabled": true,
 				"pingInterval": "5s",
 				"autoReconnect": true,
-				"reconnectInterval": "1s"
+				"reconnectInterval": "1s",
+				"forwardElicitation": true
 			}
 		},
 		"mcpServers": {
 			"inherits": {"command": "server"},
 			"overrides": {
 				"command": "server",
-				"options": {"authTokens": ["own"], "pingInterval": "1s", "autoReconnect": false, "reconnectInterval": "2s"}
+				"options": {"authTokens": ["own"], "pingInterval": "1s", "autoReconnect": false, "reconnectInterval": "2s", "forwardElicitation": false}
 			}
 		}
 	}`)
@@ -480,6 +481,12 @@ func TestLoadInheritsProxyOptions(t *testing.T) {
 	}
 	if got := overrides.reconnectInterval(); got != 2*time.Second {
 		t.Errorf("overridden reconnectInterval = %v, want 2s", got)
+	}
+	if !inherits.forwardElicitation() {
+		t.Error("inherited forwardElicitation = false, want true")
+	}
+	if overrides.forwardElicitation() {
+		t.Error("overridden forwardElicitation = true, want false")
 	}
 }
 

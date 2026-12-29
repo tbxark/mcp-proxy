@@ -248,7 +248,9 @@ type earlyRefreshTokenStore struct {
 }
 
 func (s earlyRefreshTokenStore) GetToken(ctx context.Context) (*transport.Token, error) {
-	token, err := s.TokenStore.GetToken(ctx)
+	// Reading a file takes no time, and the answer to a question may be posted
+	// after its context expired; see answerTransport.
+	token, err := s.TokenStore.GetToken(context.WithoutCancel(ctx))
 	if err != nil || token == nil || token.ExpiresAt.IsZero() {
 		return token, err
 	}
