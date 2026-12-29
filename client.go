@@ -38,10 +38,9 @@ const (
 )
 
 type Client struct {
-	name            string
-	needManualStart bool
-	options         *OptionsV2
-	health          atomic.Int32
+	name    string
+	options *OptionsV2
+	health  atomic.Int32
 	// requestTimeout bounds one forwarded request. It is only set for stdio
 	// downstreams: the sse and streamable-http clients carry their timeout
 	// inside the transport, but the stdio transport has no equivalent, so the
@@ -164,11 +163,8 @@ func newMCPClient(name string, conf *MCPClientConfigV2) (*Client, error) {
 		clientConf: clientInfo,
 	}
 	c.life, c.stopLife = context.WithCancel(context.Background())
-	switch v := clientInfo.(type) {
-	case *StdioMCPClientConfig:
-		c.requestTimeout = time.Duration(v.Timeout)
-	case *SSEMCPClientConfig, *StreamableMCPClientConfig:
-		c.needManualStart = true
+	if stdio, ok := clientInfo.(*StdioMCPClientConfig); ok {
+		c.requestTimeout = time.Duration(stdio.Timeout)
 	}
 	// The first transport is built here: for stdio that spawns the subprocess,
 	// so a missing command fails at startup rather than on first use.
@@ -188,7 +184,9 @@ func newMCPClient(name string, conf *MCPClientConfigV2) (*Client, error) {
 // backend (closed Obsidian, crashed stdio server) is replaced rather than
 // reused.
 func (c *Client) buildRawClient(extra ...client.ClientOption) (*client.Client, error) {
-	return newRawClient(c.name, c.clientConf, extra...)
+	// The caller owns the input_required exchange. The shared client has
+	// neither a user to ask nor handlers for answering on the user's behalf.
+	return newRawClient(c.name, c.clientConf, append(extra, client.WithManualInputRoundTrips())...)
 }
 
 // newRawClient builds an mcp-go client for one parsed transport config. It is
@@ -203,20 +201,11 @@ func newRawClient(name string, conf any, extra ...client.ClientOption) (*client.
 		for kk, vv := range v.Env {
 			envs = append(envs, fmt.Sprintf("%s=%s", kk, vv))
 		}
-		var raw *client.Client
-		if len(extra) == 0 {
-			var err error
-			raw, err = client.NewStdioMCPClient(v.Command, envs, v.Args...)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			stdioTransport := transport.NewStdioWithOptions(v.Command, envs, v.Args)
-			if err := stdioTransport.Start(context.Background()); err != nil {
-				return nil, fmt.Errorf("failed to start stdio transport: %w", err)
-			}
-			raw = client.NewClient(stdioTransport, extra...)
+		stdio := transport.NewStdioWithOptions(v.Command, envs, v.Args)
+		if err := stdio.Start(context.Background()); err != nil {
+			return nil, fmt.Errorf("failed to start stdio transport: %w", err)
 		}
+		raw := client.NewClient(stdio, extra...)
 		drainStderr(name, raw)
 		return raw, nil
 	case *SSEMCPClientConfig:
@@ -305,15 +294,11 @@ func (c *Client) connect(ctx context.Context, clientInfo mcp.Implementation, mcp
 		}
 	}()
 
-	// Start is given the long-lived context, not a bounded one: mcp-go's SSE
-	// transport ties its event stream to the context Start receives, and stdio
-	// stores it for request handling, so a deadline there would tear the
-	// session down as soon as it elapsed.
-	if c.needManualStart {
-		if err := raw.Start(ctx); err != nil {
-			c.forget(raw)
-			return oauthAwareError(c.name, err)
-		}
+	// SSE needs the long-lived context for its event stream. Stdio already
+	// runs, but Client.Start also wires notifications to the handler above.
+	if err := raw.Start(ctx); err != nil {
+		c.forget(raw)
+		return oauthAwareError(c.name, err)
 	}
 
 	// Initialize is a request/response, so it is bounded: a downstream that
@@ -455,11 +440,9 @@ func (c *Client) retryPinnedLegacy(ctx, initCtx context.Context, raw *client.Cli
 	fallback.OnNotification(func(n mcp.JSONRPCNotification) {
 		c.onDownstreamNotification(fallback, n)
 	})
-	if c.needManualStart {
-		if err := fallback.Start(ctx); err != nil {
-			c.forget(fallback)
-			return fallback, nil, oauthAwareError(c.name, err)
-		}
+	if err := fallback.Start(ctx); err != nil {
+		c.forget(fallback)
+		return fallback, nil, oauthAwareError(c.name, err)
 	}
 	initResult, err := fallback.Initialize(initCtx, initRequest)
 	if err != nil {
@@ -742,17 +725,25 @@ func (c *Client) recoverSession(raw *client.Client, err error) *client.Client {
 	return live
 }
 
+type forwardedResult interface {
+	*mcp.CallToolResult | *mcp.GetPromptResult | *mcp.ReadResourceResult
+	NeedsInput() bool
+}
+
 // forward sends one request to the live downstream, bounded by requestTimeout
 // when one is configured, and retries it once on a rebuilt connection if the
 // first attempt found the session lost (see recoverSession).
-func forward[T any](ctx context.Context, c *Client, do func(context.Context, *client.Client) (T, error)) (T, error) {
+func forward[T forwardedResult](
+	ctx context.Context, c *Client, params *mcp.MultiRoundTripParams,
+	do func(context.Context, *client.Client) (T, error),
+) (T, error) {
 	var zero T
 	cl := c.getClient()
 	if cl == nil {
 		return zero, errors.New("downstream is not connected")
 	}
 	callCtx, cancel := c.withRequestTimeout(ctx)
-	result, err := do(callCtx, cl)
+	result, err := sendRequest(callCtx, cl, params, do)
 	cancel()
 	if err == nil {
 		return result, nil
@@ -760,9 +751,66 @@ func forward[T any](ctx context.Context, c *Client, do func(context.Context, *cl
 	if live := c.recoverSession(cl, err); live != nil {
 		retryCtx, retryCancel := c.withRequestTimeout(ctx)
 		defer retryCancel()
-		result, err = do(retryCtx, live)
+		result, err = sendRequest(retryCtx, live, params, do)
 	}
 	return result, redactURLCredentials(err)
+}
+
+// sendRequest relays a single round of a modern tool or prompt exchange.
+// Each request carries its own capabilities, state and answers, even when
+// the downstream connection is shared or replaced between rounds.
+func sendRequest[T forwardedResult](
+	ctx context.Context, cl *client.Client, params *mcp.MultiRoundTripParams,
+	do func(context.Context, *client.Client) (T, error),
+) (T, error) {
+	var zero T
+	// Resource handlers return only contents and cannot relay input_required.
+	_, resource := any(zero).(*mcp.ReadResourceResult)
+	info := server.RequestProtocolInfoFromContext(ctx)
+	if !resource && info != nil && info.Modern && mcp.IsModernProtocol(cl.ProtocolVersion()) {
+		if caps := info.ClientCapabilities; caps != nil {
+			input := mcp.ClientCapabilities{
+				Elicitation: caps.Elicitation,
+				Sampling:    caps.Sampling,
+			}
+			if caps.Roots != nil {
+				// We can relay roots/list, but not roots/list_changed.
+				input.Roots = new(*caps.Roots)
+				input.Roots.ListChanged = false
+			}
+			ctx = client.WithRequestClientCapabilities(ctx, input)
+		}
+		return do(ctx, cl)
+	}
+	if params.RequestState != "" || len(params.InputResponses) != 0 {
+		return zero, errors.New("cannot resume an input request on this connection")
+	}
+
+	// Manual round trips also disable mcp-go's load-shedding retries. Keep
+	// its three-attempt limit under the same timeout when the caller cannot
+	// handle the retry. Never turn a question into a legacy server request.
+	// A session rebuild must start with the caller's original parameters.
+	defer func() { params.RequestState = "" }()
+	for range 3 {
+		result, err := do(ctx, cl)
+		if err != nil || !result.NeedsInput() {
+			return result, err
+		}
+		var pending mcp.MultiRoundTripResult
+		switch r := any(result).(type) {
+		case *mcp.CallToolResult:
+			pending = r.MultiRoundTripResult
+		case *mcp.GetPromptResult:
+			pending = r.MultiRoundTripResult
+		case *mcp.ReadResourceResult:
+			pending = r.MultiRoundTripResult
+		}
+		if len(pending.InputRequests) != 0 {
+			return zero, errors.New("downstream requested input that cannot be forwarded")
+		}
+		params.RequestState = pending.RequestState
+	}
+	return zero, fmt.Errorf("%w: downstream is busy", client.ErrMaxInputRoundTripsExceeded)
 }
 
 // withRequestTimeout bounds ctx by the configured per-request timeout when one
@@ -869,8 +917,8 @@ func redactURLCredentials(err error) error {
 // A call that finds the downstream's session lost is retried once on a rebuilt
 // connection when autoReconnect is on; see recoverSession for why that is safe.
 func (c *Client) callTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return forward(ctx, c, func(ctx context.Context, cl *client.Client) (*mcp.CallToolResult, error) {
-		request.Params.Meta = stripHopMeta(request.Params.Meta)
+	request.Params.Meta = stripHopMeta(request.Params.Meta)
+	return forward(ctx, c, &request.Params.MultiRoundTripParams, func(ctx context.Context, cl *client.Client) (*mcp.CallToolResult, error) {
 		return cl.CallTool(ctx, request)
 	})
 }
@@ -1408,8 +1456,8 @@ func (c *Client) addPromptsToServer(ctx context.Context, mcpServer *server.MCPSe
 			// unanswered prompt wedges the whole route exactly as an unanswered
 			// tool call would.
 			prompts = append(prompts, server.ServerPrompt{Prompt: prompt, Handler: func(ctx context.Context, request mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-				return forward(ctx, c, func(ctx context.Context, live *client.Client) (*mcp.GetPromptResult, error) {
-					request.Params.Meta = stripHopMeta(request.Params.Meta)
+				request.Params.Meta = stripHopMeta(request.Params.Meta)
+				return forward(ctx, c, &request.Params.MultiRoundTripParams, func(ctx context.Context, live *client.Client) (*mcp.GetPromptResult, error) {
 					return live.GetPrompt(ctx, request)
 				})
 			}})
@@ -1521,8 +1569,8 @@ func (c *Client) readResource(ctx context.Context, request mcp.ReadResourceReque
 	if !c.resourceReadAllowed(request.Params.URI) {
 		return nil, fmt.Errorf("resource %q is not available", request.Params.URI)
 	}
-	readResource, err := forward(ctx, c, func(ctx context.Context, cl *client.Client) (*mcp.ReadResourceResult, error) {
-		request.Params.Meta = stripHopMeta(request.Params.Meta)
+	request.Params.Meta = stripHopMeta(request.Params.Meta)
+	readResource, err := forward(ctx, c, &request.Params.MultiRoundTripParams, func(ctx context.Context, cl *client.Client) (*mcp.ReadResourceResult, error) {
 		return cl.ReadResource(ctx, request)
 	})
 	if err != nil {

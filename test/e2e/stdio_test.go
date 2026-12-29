@@ -49,6 +49,38 @@ func TestStdioServerOverHTTP(t *testing.T) {
 	}
 }
 
+func TestStdioListChanged(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+
+	addr := freeAddr(t)
+	config := fmt.Sprintf(`{
+		"mcpProxy": {"addr":"%[1]s","baseURL":"http://%[1]s","type":"streamable-http","name":"test","version":"1"},
+		"mcpServers": {
+			"modern": {"command":"%[2]s"},
+			"legacy": {"command":"%[2]s","args":["--legacy"]}
+		}
+	}`, addr, filepath.ToSlash(buildFixture(t)))
+	p := startProxy(t, writeConfig(t, config), addr)
+	for _, name := range []string{"modern", "legacy"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := p.connect(t, "streamable-http", name)
+			callToolText(t, c, "once", nil)
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+				list, err := c.ListTools(testContext(t), mcp.ListToolsRequest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(list.Tools, func(tool mcp.Tool) bool { return tool.Name == "once" }) {
+					return
+				}
+			}
+			t.Fatal("removed tool still listed after tools/list_changed")
+		})
+	}
+}
+
 func checkHealthEndpoints(t *testing.T, proxy *proxy) {
 	t.Helper()
 
@@ -131,10 +163,9 @@ func checkTools(t *testing.T, mcpClient *client.Client) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	// The fixture registers eight tools and serves them two per page, so a
-	// complete list proves both that the block filter dropped "blocked" and
-	// that multi-page listing works end to end.
-	want := []string{"add", "echo", "fail", "getenv", "hang", "noisy_stderr", "pid"}
+	// The fixture serves tools two per page. Check both pagination and the
+	// exclusion of "blocked" by the tool filter.
+	want := []string{"add", "echo", "fail", "getenv", "hang", "noisy_stderr", "once", "pid"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v (blocked tool filtered, all pages fetched)", names, want)
 	}

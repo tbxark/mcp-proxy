@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -2016,6 +2017,54 @@ func TestEmptyAllowListHidesAllResourcesAndPrompts(t *testing.T) {
 	}
 	if got := serverToolNames(t, proxyServer); !slices.Equal(got, []string{"alpha"}) {
 		t.Errorf("tools = %v, want [alpha]", got)
+	}
+}
+
+// A legacy caller cannot act on input_required. Preserve mcp-go's retries
+// for an empty question set, but never ask the caller on a shared session.
+func TestLegacyCallerInputRequired(t *testing.T) {
+	t.Parallel()
+
+	downstream, c, _ := newListChangedDownstream(t, "streamable-http")
+	downstream.AddTool(mcp.NewTool("busy"), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.Params.RequestState == "retry" {
+			return mcp.NewToolResultText("done"), nil
+		}
+		return server.NewInputRequestBuilder("retry").ToolResult(), nil
+	})
+	downstream.AddTool(mcp.NewTool("ask"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return server.NewInputRequestBuilder("question").Roots("workspace").ToolResult(), nil
+	})
+	var req mcp.CallToolRequest
+	req.Params.Name = "busy"
+	if result, err := c.callTool(t.Context(), req); err != nil || result.NeedsInput() || len(result.Content) != 1 {
+		t.Fatalf("busy retry = %+v, %v", result, err)
+	}
+	req.Params.Name = "ask"
+	if _, err := c.callTool(t.Context(), req); err == nil || !strings.Contains(err.Error(), "cannot be forwarded") {
+		t.Fatalf("expected unsupported input error, got %v", err)
+	}
+}
+
+func TestResourceInputRequired(t *testing.T) {
+	t.Parallel()
+
+	_, c, _ := newListChangedDownstream(t, "streamable-http")
+	ctx := server.WithRequestProtocolInfo(t.Context(), &server.RequestProtocolInfo{Modern: true})
+	var params mcp.MultiRoundTripParams
+	attempts := 0
+	_, err := forward(ctx, c, &params, func(context.Context, *client.Client) (*mcp.ReadResourceResult, error) {
+		attempts++
+		return server.NewInputRequestBuilder("busy").ResourceResult(), nil
+	})
+	if !errors.Is(err, client.ErrMaxInputRoundTripsExceeded) || attempts != 3 {
+		t.Fatalf("busy read made %d attempts, err = %v", attempts, err)
+	}
+	_, err = forward(ctx, c, &params, func(context.Context, *client.Client) (*mcp.ReadResourceResult, error) {
+		return server.NewInputRequestBuilder("question").Roots("workspace").ResourceResult(), nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot be forwarded") {
+		t.Fatalf("expected unsupported input error, got %v", err)
 	}
 }
 

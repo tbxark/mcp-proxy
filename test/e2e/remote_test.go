@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -304,6 +306,74 @@ func TestModernCallerThroughLegacyDownstream(t *testing.T) {
 		if info := meta.ClientInfo(); info != nil {
 			t.Errorf("downstream saw the caller's clientInfo %#v in _meta", info)
 		}
+	}
+}
+
+func TestModernInputRequired(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+
+	s := newEchoMCPServer()
+	s.AddTool(mcp.NewTool("confirm"), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		caps := req.Params.Meta.ClientCapabilities()
+		if caps == nil || caps.Elicitation == nil {
+			return mcp.NewToolResultText("no elicitation"), nil
+		}
+		if answer := server.ElicitationResponse(req.Params.InputResponses, "confirm"); answer != nil {
+			return mcp.NewToolResultText(req.Params.RequestState + "/" + string(answer.Action)), nil
+		}
+		return server.NewInputRequestBuilder("opaque").Elicit("confirm", mcp.ElicitationParams{
+			Message: "Continue?", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		}).ToolResult(), nil
+	})
+	s.AddPrompt(mcp.NewPrompt("choose"), func(ctx context.Context, req mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		if caps := req.Params.Meta.ClientCapabilities(); caps == nil || caps.Sampling == nil {
+			return nil, fmt.Errorf("missing sampling capability")
+		}
+		return server.NewInputRequestBuilder("prompt").Sample("choice", mcp.CreateMessageParams{MaxTokens: 8}).PromptResult(), nil
+	})
+	downstream := serveOnAddr(t, freeAddr(t), server.NewStreamableHTTPServer(s, server.WithStateLess(true)))
+	config, addr := remoteConfig(t, "streamable-http", downstream.URL+"/mcp")
+	p := startProxy(t, config, addr)
+	conn, err := transport.NewStreamableHTTP(p.baseURL + "/remote/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := client.NewClient(conn, client.WithManualInputRoundTrips())
+	t.Cleanup(func() { _ = c.Close() })
+	ctx := testContext(t)
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Initialize(ctx, mcp.InitializeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	capable := client.WithRequestClientCapabilities(ctx, mcp.ClientCapabilities{
+		Elicitation: &mcp.ElicitationCapability{}, Sampling: &mcp.SamplingCapability{},
+	})
+	var req mcp.CallToolRequest
+	req.Params.Name = "confirm"
+	first, err := c.CallTool(capable, req)
+	if err != nil || !first.NeedsInput() || first.RequestState != "opaque" || first.InputRequests["confirm"].Method != mcp.MethodElicitationCreate {
+		t.Fatalf("expected original input request, got %+v, %v", first, err)
+	}
+	// Another request on the same connection declares no capabilities.
+	if got := callToolText(t, c, "confirm", nil); got != "no elicitation" {
+		t.Fatalf("capabilities leaked between requests: %q", got)
+	}
+	req.Params.RequestState = first.RequestState
+	req.Params.InputResponses = mcp.InputResponses{"confirm": mcp.NewElicitationInputResponse(mcp.ElicitationResult{
+		ElicitationResponse: mcp.ElicitationResponse{Action: mcp.ElicitationResponseActionDecline},
+	})}
+	final, err := c.CallTool(capable, req)
+	if err != nil || resultText(t, final) != "opaque/decline" {
+		t.Fatalf("expected downstream to receive the answer and state, got %+v, %v", final, err)
+	}
+	var prompt mcp.GetPromptRequest
+	prompt.Params.Name = "choose"
+	result, err := c.GetPrompt(capable, prompt)
+	if err != nil || !result.NeedsInput() || result.RequestState != "prompt" || result.InputRequests["choice"].Method != mcp.MethodSamplingCreateMessage {
+		t.Fatalf("expected prompt input request, got %+v, %v", result, err)
 	}
 }
 

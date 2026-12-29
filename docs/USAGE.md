@@ -45,8 +45,12 @@ Given `mcpProxy.baseURL = https://mcp.example.com` and a server key `fetch`:
 When a downstream announces that its tools, prompts, or resources changed, the
 proxy re-lists them and the new catalog is served live — see the note in
 [CONFIGURATION.md](CONFIGURATION.md#mcpservers) for the cases where
-notifications cannot arrive. Progress/logging notifications and
-server-initiated sampling, elicitation, and roots requests are not forwarded.
+notifications cannot arrive. The proxy does not forward progress or logging
+notifications.
+
+Tool calls and prompts support [requests for input](CONFIGURATION.md#requests-for-input)
+when both sides use MCP 2026-07-28 or later. Legacy server-initiated requests
+are unsupported.
 
 ## Health checks
 

@@ -124,9 +124,20 @@ restart. Two limitations apply: a legacy `streamable-http` downstream only
 delivers notifications that ride on an in-flight request's response stream,
 and mcp-go-based downstreams older than v1.2.0 never send list_changed to
 modern streamable sessions, so for those the catalog still only refreshes on
-reconnect. Progress and logging
-notifications, and server-initiated sampling, elicitation, and roots requests,
-are not forwarded.
+reconnect. The proxy does not forward progress or logging notifications.
+
+### Requests for input
+
+When the caller and downstream both use MCP 2026-07-28 or later, tool calls
+and prompt requests can return `input_required`. The proxy advertises the
+caller's elicitation, sampling and roots capabilities on each request. The
+caller repeats the request with its answers and the downstream's opaque
+`requestState`. The proxy stores no pending calls and requires no extra
+configuration.
+
+Resource reads cannot return questions through the current resource handler.
+The proxy does not bridge legacy server-initiated requests or forward
+`notifications/roots/list_changed`.
 
 ## oauth
 

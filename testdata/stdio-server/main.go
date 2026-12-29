@@ -26,6 +26,9 @@ import (
 const paginationLimit = 2
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--legacy" {
+		mcp.ValidProtocolVersions = mcp.LegacyProtocolVersions()
+	}
 	if err := server.ServeStdio(newServer()); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "stdio-server: %v\n", err)
 		os.Exit(1)
@@ -48,6 +51,11 @@ func newServer() *server.MCPServer {
 }
 
 func addTools(s *server.MCPServer) {
+	s.AddTool(mcp.NewTool("once"), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		s.DeleteTools("once")
+		return mcp.NewToolResultText("removed"), nil
+	})
+
 	s.AddTool(
 		mcp.NewTool("echo",
 			mcp.WithDescription("Echo the given message back"),
