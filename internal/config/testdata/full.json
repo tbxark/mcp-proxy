@@ -1,0 +1,75 @@
+{
+  "mcpProxy": {
+    "baseURL": "http://localhost:9090/mcp",
+    "addr": ":9090",
+    "name": "example",
+    "version": "1",
+    "type": "streamable-http",
+    "startupGracePeriod": "30s",
+    "options": {
+      "panicIfInvalid": true,
+      "logEnabled": false,
+      "authTokens": [
+        "example-token"
+      ],
+      "toolFilter": {
+        "mode": "block",
+        "list": [
+          "hidden"
+        ]
+      },
+      "resourceFilter": {
+        "mode": "allow",
+        "list": [
+          "public"
+        ]
+      },
+      "promptFilter": {
+        "mode": "block",
+        "list": [
+          "private"
+        ]
+      },
+      "pingInterval": "10s",
+      "autoReconnect": true,
+      "reconnectInterval": "5s"
+    }
+  },
+  "mcpServers": {
+    "local": {
+      "transportType": "stdio",
+      "command": "example",
+      "args": [
+        "--stdio"
+      ],
+      "env": {
+        "KEY": "value"
+      },
+      "timeout": "2s",
+      "options": {
+        "panicIfInvalid": false,
+        "logEnabled": true,
+        "autoReconnect": false,
+        "disabled": true
+      }
+    },
+    "remote": {
+      "transportType": "sse",
+      "url": "https://example.com/sse",
+      "headers": {
+        "X-MCP-Client": "fixture"
+      },
+      "oauth": {
+        "clientId": "example",
+        "clientSecret": "example-secret",
+        "redirectUri": "https://example.com/oauth/callback",
+        "scopes": [
+          "read"
+        ],
+        "pkceDisabled": true,
+        "authServerMetadataUrl": "https://example.com/metadata",
+        "callbackListen": "127.0.0.1:8090"
+      }
+    }
+  }
+}

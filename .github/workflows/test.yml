@@ -20,7 +20,11 @@ jobs:
           go-version-file: go.mod
       -
         name: Vet
-        run: go vet ./...
+        run: make vet
       -
         name: Test
-        run: go test -race ./...
+        # Include the binaries built by the end-to-end tests.
+        env:
+          GOFLAGS: -race
+          GORACE: atexit_sleep_ms=0
+        run: make test

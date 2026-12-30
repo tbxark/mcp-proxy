@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 156" fill="none">
+  <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r=".95" fill="#a6bde9"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="mask"><ellipse cx="240" cy="78" rx="250" ry="113" fill="url(#fade)"/></mask>
+    <linearGradient id="top" x2="1" y2="1">
+      <stop stop-color="#81beff"/><stop offset=".6" stop-color="#4987ff"/><stop offset="1" stop-color="#3162f7"/>
+    </linearGradient>
+    <linearGradient id="side">
+      <stop stop-color="#609eff"/><stop offset=".5" stop-color="#387aff"/><stop offset=".51" stop-color="#2054ed"/><stop offset="1" stop-color="#2043ce"/>
+    </linearGradient>
+    <linearGradient id="wire" gradientUnits="userSpaceOnUse" x2="480">
+      <stop stop-color="#b9d1ff" stop-opacity="0"/><stop offset=".36" stop-color="#82adff"/>
+      <stop offset=".63" stop-color="#6097ff"/><stop offset="1" stop-color="#c1d6ff" stop-opacity="0"/>
+    </linearGradient>
+    <g id="unit" stroke-linejoin="round">
+      <path d="M-52 0v12q0 3 5 6L-6 39q6 3 12 0l41-21q5-3 5-6V0" fill="url(#side)" stroke="#2c62ea"/>
+      <path d="M-48-5-6-26q6-3 12 0L48-5q8 5 0 10L6 26q-6 3-12 0L-48 5q-8-5 0-10Z" fill="url(#top)" stroke="#a0d2ff"/>
+      <path d="m-42 13 12 6" stroke="#d1ffff" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="m32 18 1-.5m5-2.5 1-.5m5-2.5 1-.5" stroke="#bdeaff" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g id="socket">
+      <rect x="-18" y="-16" width="36" height="36" rx="10" fill="#d8e6ff"/>
+      <rect x="-18" y="-19" width="36" height="36" rx="10" fill="#fff" stroke="#b3ceff"/>
+    </g>
+    <circle id="node" r="3.3" fill="#4987ff" stroke="#f5f9ff" stroke-width="1.5"/>
+  </defs>
+  <path fill="url(#dots)" mask="url(#mask)" d="M0 0h480v156H0z"/>
+  <g stroke="url(#wire)" stroke-width="1.5">
+    <path d="M0 29h144q9 0 15 7l32 36q6 7 16 7h71q10 0 16-7l32-36q6-7 15-7h139"/>
+    <path d="M0 127h144q9 0 15-7l32-35q6-6 16-6h71q10 0 16 6l32 35q6 7 15 7h139"/>
+    <path d="M0 79h480"/>
+  </g>
+  <use href="#node" x="145" y="29"/><use href="#node" x="177" y="79"/>
+  <use href="#node" x="159" y="120"/><use href="#node" x="324" y="38"/>
+  <use href="#node" x="363" y="79"/><use href="#node" x="337" y="126"/>
+  <path d="m183 104 58-30 59 30-59 32Z" stroke="#bfd7ff" stroke-width="12" fill="#cbdfff" stroke-linejoin="round" opacity=".48"/>
+  <use href="#unit" x="241" y="90"/><use href="#unit" x="241" y="70"/><use href="#unit" x="241" y="50"/>
+  <path d="m231 44-13 6 13 6m20-12 13 6-13 6m-6-14-8 16" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke="#4577e9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(105 29)"><use href="#socket" stroke="none"/><path d="m-8-6 5 5-5 5m8 0h7"/></g>
+    <g transform="translate(70 79)"><use href="#socket" stroke="none"/><circle cy="-1" r="9"/><ellipse cy="-1" rx="3.5" ry="9"/><path d="M-9-1H9"/></g>
+    <g transform="translate(105 127)"><use href="#socket" stroke="none"/><ellipse cy="-7" rx="8" ry="3"/><path d="M-8-7V5a8 3 0 0 0 16 0V-7M-8-1a8 3 0 0 0 16 0"/></g>
+    <g transform="translate(399 79)"><use href="#socket" stroke="none"/><path d="M-3-10q-4 0-4 4v3l-2 2 2 2v3q0 4 4 4m6-18q4 0 4 4v3l2 2-2 2v3q0 4-4 4"/></g>
+  </g>
+</svg>

@@ -34,7 +34,7 @@ func TestStdioServerOverHTTP(t *testing.T) {
 
 			checkHealthEndpoints(t, proxy)
 			checkAuth(t, proxy, serverType)
-			if got := proxy.get(t, "/off/mcp"); got != http.StatusNotFound {
+			if got := proxy.get(t, mcpPath(serverType, "off")); got != http.StatusNotFound {
 				t.Errorf("disabled server route = %d, want 404 (it must not be mounted)", got)
 			}
 
@@ -90,7 +90,7 @@ func checkHealthEndpoints(t *testing.T, proxy *proxy) {
 		Status      string `json:"status"`
 		Version     string `json:"version"`
 	}
-	resp, err := http.Get(proxy.baseURL + "/_healthz")
+	resp, err := probeClient.Get(proxy.baseURL + "/_healthz")
 	if err != nil {
 		t.Fatalf("GET /_healthz: %v", err)
 	}
@@ -108,46 +108,41 @@ func checkHealthEndpoints(t *testing.T, proxy *proxy) {
 	if health.ServerCount != 1 {
 		t.Errorf("health serverCount = %d, want 1 (disabled servers excluded)", health.ServerCount)
 	}
+	for _, path := range []string{"/_healthz", "/_readyz"} {
+		head, err := probeClient.Head(proxy.baseURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = head.Body.Close()
+		if head.StatusCode != http.StatusOK {
+			t.Errorf("HEAD %s = %d, want 200", path, head.StatusCode)
+		}
+		post, err := probeClient.Post(proxy.baseURL+path, "text/plain", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = post.Body.Close()
+		if post.StatusCode != http.StatusMethodNotAllowed || !strings.Contains(post.Header.Get("Allow"), "GET") {
+			t.Errorf("POST %s = %d, Allow %q", path, post.StatusCode, post.Header.Get("Allow"))
+		}
+	}
 }
 
 func checkAuth(t *testing.T, proxy *proxy, serverType string) {
 	t.Helper()
 
-	endpoint := proxy.baseURL + mcpPath(serverType, "fixture")
 	tests := []struct {
-		name   string
 		header string
 		want   int
 	}{
-		{name: "no token", header: "", want: http.StatusUnauthorized},
-		{name: "wrong token", header: "Bearer wrong-token", want: http.StatusUnauthorized},
-		{name: "empty bearer", header: "Bearer ", want: http.StatusUnauthorized},
-		// RFC 7235 makes the scheme case-insensitive.
-		{name: "lowercase scheme", header: "bearer " + testAuthToken, want: http.StatusOK},
+		{"", http.StatusUnauthorized},
+		{"Bearer wrong-token", http.StatusUnauthorized},
+		{"Bearer ", http.StatusUnauthorized},
+		{"bearer " + testAuthToken, http.StatusOK},
+		{testAuthToken, http.StatusOK},
 	}
 	for _, tt := range tests {
-		request, err := http.NewRequest(http.MethodGet, endpoint, nil)
-		if err != nil {
-			t.Fatalf("%s: build request: %v", tt.name, err)
-		}
-		if tt.header != "" {
-			request.Header.Set("Authorization", tt.header)
-		}
-		resp, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("%s: GET %s: %v", tt.name, endpoint, err)
-		}
-		_ = resp.Body.Close()
-		if tt.want == http.StatusOK {
-			// An accepted request must at least get past the auth middleware.
-			if resp.StatusCode == http.StatusUnauthorized {
-				t.Errorf("%s: status = 401, want the request to be authorized", tt.name)
-			}
-			continue
-		}
-		if resp.StatusCode != tt.want {
-			t.Errorf("%s: status = %d, want %d", tt.name, resp.StatusCode, tt.want)
-		}
+		assertRouteStatus(t, proxy, serverType, "fixture", "", tt.header, tt.want)
 	}
 }
 
@@ -286,6 +281,38 @@ func checkResources(t *testing.T, mcpClient *client.Client) {
 	}
 }
 
+func fixturePID(t *testing.T, c *client.Client) int {
+	t.Helper()
+	pid, err := strconv.Atoi(callToolText(t, c, "pid", nil))
+	if err != nil || pid <= 1 {
+		t.Fatalf("invalid fixture pid %d: %v", pid, err)
+	}
+	return pid
+}
+
+func TestStdioAutoReconnectReplacesChild(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+
+	addr := freeAddr(t)
+	cfg := fmt.Sprintf(configTemplate, addr, "streamable-http", filepath.ToSlash(buildFixture(t)), testEnvValue)
+	cfg = strings.Replace(cfg, `"logEnabled": true`, `"logEnabled": true, "autoReconnect": true`, 1)
+	p := startProxy(t, writeConfig(t, cfg), addr)
+	c := p.connect(t, "streamable-http", "fixture")
+	child := fixturePID(t, c)
+	if err := syscall.Kill(child, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	p.waitForLog(t, "Reconnected downstream", 1)
+	p.waitForReady(t)
+	if next := fixturePID(t, c); child == next {
+		t.Fatalf("still talking to the old process %d", child)
+	}
+	if got := callToolText(t, c, "getenv", map[string]any{"name": "MCP_PROXY_TEST_ENV"}); got != testEnvValue {
+		t.Fatalf("replacement child lost its configured environment: %q", got)
+	}
+}
+
 // Readiness has to track the downstream connection, not just startup: once the
 // stdio subprocess dies every call through that route fails, and a load
 // balancer should stop sending traffic here.
@@ -293,14 +320,14 @@ func TestReadinessReflectsDownstreamHealth(t *testing.T) {
 	skipShort(t)
 	t.Parallel()
 
-	configPath, addr := stdioConfig(t, "streamable-http")
+	addr := freeAddr(t)
+	const route = "fixture/private-path-token"
+	cfg := fmt.Sprintf(configTemplate, addr, "streamable-http", filepath.ToSlash(buildFixture(t)), testEnvValue)
+	configPath := writeConfig(t, strings.Replace(cfg, `"fixture":`, `"`+route+`":`, 1))
 	proxy := startProxy(t, configPath, addr)
 
-	mcpClient := proxy.connect(t, "streamable-http", "fixture")
-	pid, err := strconv.Atoi(callToolText(t, mcpClient, "pid", nil))
-	if err != nil {
-		t.Fatalf("parse downstream pid: %v", err)
-	}
+	mcpClient := proxy.connect(t, "streamable-http", route)
+	pid := fixturePID(t, mcpClient)
 
 	// A healthy server must survive several ping cycles: if pinging were broken
 	// or unsupported, readiness would flap to 503 on its own.
@@ -316,8 +343,12 @@ func TestReadinessReflectsDownstreamHealth(t *testing.T) {
 	}
 
 	body := proxy.waitForReadyState(t, http.StatusServiceUnavailable)
-	if !strings.Contains(body, `"status":"degraded"`) || !strings.Contains(body, `"unhealthy":["fixture"]`) {
+	if !strings.Contains(body, `"status":"degraded"`) || !strings.Contains(body, `"unhealthy":["fixture/[redacted]"]`) {
 		t.Errorf("/_readyz body = %s, want degraded with the fixture named", body)
+	}
+
+	if strings.Contains(body, "private-path-token") || strings.Contains(proxy.stderr.String(), "private-path-token") {
+		t.Fatal("route credential appeared in readiness or proxy logs")
 	}
 
 	// Liveness is about the proxy process, so it stays OK.
@@ -383,9 +414,36 @@ func TestFiltersBlockPromptsAndResourceReads(t *testing.T) {
 	if got := readResourceText(t, mcpClient, "test://echo/hi"); got != "echo:hi" {
 		t.Errorf("templated resource = %q, want %q", got, "echo:hi")
 	}
-	read := mcp.ReadResourceRequest{}
-	read.Params.URI = "test://echo/secret"
-	if _, err := mcpClient.ReadResource(ctx, read); err == nil {
-		t.Error("the block-listed URI was readable through the exposed template")
+	for _, uri := range []string{"test://echo/secret", "test://echo/%73ecret", "test://echo/s%65cret", "test://echo/secret#fragment"} {
+		read := mcp.ReadResourceRequest{}
+		read.Params.URI = uri
+		if _, err := mcpClient.ReadResource(ctx, read); err == nil {
+			t.Errorf("the block-listed URI %q was readable through the exposed template", uri)
+		}
+	}
+	if got := readResourceText(t, mcpClient, "test://echo/Secret"); got != "echo:Secret" {
+		t.Errorf("case-sensitive resource path: %q", got)
+	}
+}
+
+func TestEscapedBasePath(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+	const prefix = "/my%20proxy/%7Bname%7D"
+	for _, transport := range []string{"sse", "streamable-http"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			addr := freeAddr(t)
+			config := fmt.Sprintf(`{
+				"mcpProxy":{"baseURL":"http://%[1]s%[2]s","addr":"%[1]s","name":"test","version":"1","type":"%[3]s"},
+				"mcpServers":{"team/notes":{"command":%[4]q}}
+			}`, addr, prefix, transport, filepath.ToSlash(buildFixture(t)))
+			p := startProxy(t, writeConfig(t, config), addr)
+			p.baseURL += prefix
+			c := p.connect(t, transport, "team/notes")
+			if got := callToolText(t, c, "echo", map[string]any{"message": "ok"}); got != "ok" {
+				t.Fatalf("echo = %q, want ok", got)
+			}
+		})
 	}
 }

@@ -2,7 +2,7 @@
 // used as the downstream server in the end-to-end proxy test. It registers
 // enough tools, prompts, resources and resource templates to exercise every
 // path mcp-proxy copies onto its own server, and its pagination limit is small
-// enough to force the proxy's cursor loops to run more than one iteration.
+// enough to force the proxy to fetch multiple pages via mcp-go.
 //
 // It lives under testdata/ so `go build ./...` and the linters skip it; the
 // test builds it by explicit path. It can also be run by hand for manual
@@ -104,8 +104,7 @@ func addTools(s *server.MCPServer) {
 	)
 
 	// noisy_stderr writes more than one pipe buffer's worth of stderr in a
-	// single call. Nothing reads a stdio subprocess's stderr, so once the pipe
-	// fills, write(2) blocks and the server stops answering entirely.
+	// single call. If the transport stops draining the pipe, this call stalls.
 	s.AddTool(
 		mcp.NewTool("noisy_stderr",
 			mcp.WithDescription("Write the given number of kilobytes to stderr"),

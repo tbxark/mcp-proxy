@@ -3,10 +3,13 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // These tests drive the command line the way an operator does: flag dispatch,
@@ -17,6 +20,17 @@ func TestProxyCLI(t *testing.T) {
 	t.Parallel()
 
 	validConfig, _ := stdioConfig(t, "streamable-http")
+
+	t.Run("help does not load a config", func(t *testing.T) {
+		t.Parallel()
+		_, log, err := runCLI(t, "-config", "/nonexistent/config.json", "-help")
+		checkExit(t, err, 0, log)
+		for _, flag := range []string{"-authorize", "-migrate-oauth", "-doctor", "-config-origin"} {
+			if !strings.Contains(log, flag) {
+				t.Errorf("help omitted %s", flag)
+			}
+		}
+	})
 
 	t.Run("version", func(t *testing.T) {
 		t.Parallel()
@@ -43,7 +57,7 @@ func TestProxyCLI(t *testing.T) {
 		}
 	})
 
-	// A server name with a path separator would escape the proxy's base path,
+	// A server name with a parent segment would escape the proxy's base path,
 	// so it has to be rejected before the daemon ever starts.
 	t.Run("check-config rejects a route-escaping server name", func(t *testing.T) {
 		t.Parallel()
@@ -60,10 +74,10 @@ func TestProxyCLI(t *testing.T) {
 }`)
 		_, stderr, err := runCLI(t, "-check-config", "-config", bad)
 		if err == nil {
-			t.Fatal("-check-config accepted a server name containing a path separator")
+			t.Fatal("-check-config accepted a server name containing a parent segment")
 		}
-		if !strings.Contains(stderr, "../escape") {
-			t.Errorf("stderr = %q, want the offending server name", stderr)
+		if !strings.Contains(stderr, "clean relative path") {
+			t.Errorf("stderr = %q, want the route validation error", stderr)
 		}
 	})
 
@@ -115,6 +129,97 @@ func TestProxyCLI(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestInvalidAuthCommands(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+	config := writeConfig(t, `{
+		"mcpProxy":{"baseURL":"http://127.0.0.1:9999","addr":"127.0.0.1:9999","name":"p","version":"1"},
+		"mcpServers":{
+			"local":{"command":"/nonexistent"},
+			"remote":{"url":"http://127.0.0.1:9998/mcp","headers":{"Authorization":"Bearer ${EMPTY_TOKEN}"}}
+		}
+	}`)
+	env := append(proxyEnv(t.TempDir()), "EMPTY_TOKEN=", "PATH=")
+	for _, tc := range []struct {
+		args []string
+		exit int
+		want string
+	}{
+		{[]string{"-authorize", "missing"}, 1, "no server named"},
+		{[]string{"-authorize", "local"}, 1, "stdio server"},
+		{[]string{"-authorize", "remote"}, 1, "no oauth config"},
+		{[]string{"-migrate-oauth", "remote"}, 1, "select an OAuth server"},
+		{[]string{"-migrate-oauth", "remote", "-doctor"}, 2, "must be run separately"},
+		{[]string{"-auth-status"}, 1, "MISSING (Authorization empty"},
+	} {
+		out, log, err := env.runCLI(t, append([]string{"-config", config}, tc.args...)...)
+		checkExit(t, err, tc.exit, log)
+		if !strings.Contains(out+log, tc.want) {
+			t.Errorf("%v: expected %q, got %s%s", tc.args, tc.want, out, log)
+		}
+	}
+}
+
+// A cached header can look valid locally even when the remote has revoked
+// it. Only -doctor should contact the enabled remote servers.
+func TestDoctorChecksStaticHeadersLive(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+
+	handler, path := newDownstreamHandler("streamable-http", newEchoMCPServer())
+	var accepted, rejected, unexpected atomic.Int32
+	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer active-secret":
+			accepted.Add(1)
+			handler.ServeHTTP(w, r)
+		case "Bearer revoked-secret":
+			rejected.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			unexpected.Add(1)
+			http.Error(w, "unexpected request", http.StatusForbidden)
+		}
+	}))
+	t.Cleanup(downstream.Close)
+	config := writeConfig(t, fmt.Sprintf(`{
+		"mcpProxy":{"baseURL":"http://127.0.0.1:9999","addr":"127.0.0.1:9999","name":"p","version":"1"},
+		"mcpServers":{
+			"active":{"transportType":"streamable-http","url":"%[1]s","headers":{"Authorization":"Bearer active-secret"}},
+			"revoked":{"transportType":"streamable-http","url":"%[1]s?key=query-secret","headers":{"Authorization":"Bearer revoked-secret"}},
+			"off":{"transportType":"streamable-http","url":"%[1]s","options":{"disabled":true}},
+			"local":{"command":"/nonexistent/never-run-by-doctor"}
+		}
+	}`, downstream.URL+path))
+	out, log, err := runCLI(t, "-config", config, "-auth-status")
+	checkExit(t, err, 0, log)
+	if strings.Count(out, "ok (header value present)") != 2 || accepted.Load()+rejected.Load()+unexpected.Load() != 0 {
+		t.Fatalf("expected a local check of both headers without network calls:\n%s", out)
+	}
+	out, log, err = runCLI(t, "-config", config, "-doctor")
+	checkExit(t, err, 1, log)
+	if accepted.Load() == 0 || rejected.Load() == 0 || unexpected.Load() != 0 {
+		t.Fatalf("requests accepted=%d rejected=%d unexpected=%d", accepted.Load(), rejected.Load(), unexpected.Load())
+	}
+	for name, want := range map[string]string{"active": "ok (connected)", "revoked": "FAILED", "off": "disabled (skipped)", "local": "skipped"} {
+		if !strings.Contains(reportLine(out, name), want) {
+			t.Errorf("expected %q for %s in report:\n%s", want, name, out)
+		}
+	}
+	if strings.Contains(out+log, "-secret") {
+		t.Fatal("a credential appeared in the doctor report or logs")
+	}
+}
+
+func reportLine(report, name string) string {
+	for line := range strings.Lines(report) {
+		if strings.HasPrefix(line, name+" ") {
+			return line
+		}
+	}
+	return ""
 }
 
 // A downstream server that cannot start must not take the whole proxy down:
@@ -178,16 +283,38 @@ func TestPanicIfInvalidStopsTheProxy(t *testing.T) {
 	}
 }
 
-// A stdio downstream whose command does not exist yet (e.g. installed after the
-// proxy starts) must be retried rather than left unmounted forever. The stdio
-// client spawns its subprocess inside newMCPClient, so this exercises the
-// client-creation retry branch, not the connect retry.
+func TestFatalStartupCancelsOtherRetries(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+	addr := freeAddr(t)
+	config := writeConfig(t, fmt.Sprintf(`{
+	  "mcpProxy": {"baseURL":"http://%[1]s","addr":"%[1]s","name":"p","version":"1"},
+	  "mcpServers": {
+	    "optional": {"command":"/nonexistent/optional","options":{"autoReconnect":true}},
+	    "required": {"command":"/nonexistent/required","options":{"panicIfInvalid":true}}
+	  }
+	}`, addr))
+	p := launchProxy(t, config, addr)
+	select {
+	case err := <-p.done:
+		p.stopped = true
+		if err == nil || !strings.Contains(p.stderr.String(), "failed to initialize clients") {
+			t.Fatalf("wanted fatal initialization error, got %v\n%s", err, p.stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("fatal client failure blocked by optional retry loop\n%s", p.stderr.String())
+	}
+}
+
+// A command installed after startup should become available on the next
+// retry. Stdio starts its subprocess during downstream creation, before
+// the MCP handshake.
 func TestAutoReconnectRetriesStdioCommandThatAppearsLater(t *testing.T) {
 	skipShort(t)
 	t.Parallel()
 
-	fixture := filepath.ToSlash(buildFixture(t))
 	// The command the proxy is configured with, created only after startup.
+	fixture := buildFixture(t)
 	script := filepath.Join(t.TempDir(), "later-server")
 	addr := freeAddr(t)
 	configPath := writeConfig(t, fmt.Sprintf(`{
@@ -210,7 +337,9 @@ func TestAutoReconnectRetriesStdioCommandThatAppearsLater(t *testing.T) {
 	proxy.waitForReadyBody(t, http.StatusServiceUnavailable, `"status":"unavailable"`)
 
 	// Create the command; the retry loop must find it and mount the route.
-	writeExecutable(t, script, "#!/bin/sh\nexec "+fixture+"\n")
+	if err := os.Symlink(fixture, script); err != nil {
+		t.Fatal(err)
+	}
 
 	proxy.waitForReady(t)
 	mcpClient := proxy.connect(t, "streamable-http", "later")
@@ -246,14 +375,5 @@ func TestPanicIfInvalidTakesPrecedenceOverAutoReconnect(t *testing.T) {
 	}
 	if strings.Contains(stderr, "Retrying client creation") {
 		t.Errorf("panicIfInvalid must not be retried in the background\n%s", stderr)
-	}
-}
-
-// writeExecutable writes content to path with the mode a spawned command needs.
-func writeExecutable(t *testing.T, path, content string) {
-	t.Helper()
-
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write %s: %v", path, err)
 	}
 }

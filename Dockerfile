@@ -2,8 +2,10 @@ FROM golang:1.26.11-trixie AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
-COPY . .
-RUN make build
+COPY *.go ./
+COPY internal/ ./internal/
+ARG BUILD_VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-X main.BuildVersion=$BUILD_VERSION" -o /app/mcp-proxy .
 
 FROM node:lts-trixie-slim AS node
 
@@ -19,6 +21,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /app/build/mcp-proxy /main
+RUN groupadd --gid 10001 mcp \
+ && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/mcp mcp
+COPY --from=builder /app/mcp-proxy /main
+ENV HOME=/home/mcp
+USER 10001:10001
+WORKDIR /home/mcp
 ENTRYPOINT ["/main"]
 CMD ["--config", "/config/config.json"]

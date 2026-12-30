@@ -2,7 +2,7 @@
 
 This project uses the JSON configuration below.
 
-- Online converter (build Claude config from your proxy): https://tbxark.github.io/mcp-proxy
+- [Build and download config.json](https://tbxark.github.io/mcp-proxy/) using the interactive form. The builder runs locally in your browser.
 
 ## Full Example
 
@@ -79,16 +79,17 @@ This project uses the JSON configuration below.
 - `type`: `streamable-http` (default) or `sse`.
 - `options`: Defaults inherited by `mcpServers.*.options` (can be overridden per server).
 - `startupGracePeriod` (duration string, default `"30s"`): how long `/_readyz` reports
-  `initializing` while clients are still connecting. After it, the proxy reports ready
-  and any straggler mounts when it finishes, so one slow server cannot keep the whole
-  proxy out of rotation.
+  `initializing` while clients are still connecting. After this period the proxy
+  reports ready if at least one route is mounted and all mounted routes are healthy.
+  Remaining routes can mount later.
 
 ## mcpServers
 
 Each entry's key is the server name, which becomes its route
 (`<baseURL path>/<serverName>/`). It must be a clean relative URL path: it
 cannot be empty, contain `.`, `..` or empty segments, start or end with `/`,
-or contain `\`, `{`, `}` or control characters. Multiple segments are allowed
+or contain `\`, `{`, `}`, whitespace or control characters. Enabled names must
+remain distinct after URL decoding each segment. Multiple segments are allowed
 (see the token-in-the-route trick in `USAGE.md`).
 
 Each entry defines a downstream MCP server. Supported client types:
@@ -109,6 +110,9 @@ Common fields:
   duration string: `"timeout": "30s"`. A bare number is rejected — the same
   rule applies on `stdio` — because it reads as seconds to most people while
   decoding as nanoseconds.
+  For HTTP transports this also bounds the handshake and each catalog listing,
+  including its pages. The SSE handshake has a maximum of 30 seconds. An open
+  subscription keeps receiving catalog changes beyond the request timeout.
   On `stdio` a timeout is worth setting: one pipe carries every request, so a
   request the server accepts and never answers keeps that pipe busy, the
   keepalive probe stops getting replies, and the whole downstream is dropped as
@@ -120,7 +124,14 @@ Common fields:
 When a downstream server announces that its tools, prompts, or resources
 changed (`notifications/*/list_changed`), the proxy re-lists and re-publishes
 that server's catalog, so downstream changes are picked up live without a
-restart. Two limitations apply: a legacy `streamable-http` downstream only
+restart. For modern remote connections the proxy waits up to 100 ms for
+the initial subscription before starting discovery. A late acknowledgement
+triggers another refresh to cover the gap. A lost notification stream is reopened
+with a backoff of 1 to 30 seconds. Once the server acknowledges the new
+subscription, the proxy re-lists the subscribed sections to catch up on
+missed changes. Ordinary requests keep using the same connection.
+
+Two limitations apply: a legacy `streamable-http` downstream only
 delivers notifications that ride on an in-flight request's response stream,
 and mcp-go-based downstreams older than v1.2.0 never send list_changed to
 modern streamable sessions, so for those the catalog still only refreshes on
@@ -164,33 +175,27 @@ as the OAuth client on the downstream connection:
   [USAGE.md](USAGE.md#authorizing-on-a-machine-without-a-browser).
 - `scopes` (optional): OAuth scopes to request.
 - `pkceDisabled` (bool, optional): disable PKCE. PKCE is enabled by default.
-- `authServerMetadataUrl` (optional): override discovery of the authorization
-  server's metadata document. Needed for providers whose protected-resource
-  metadata (RFC 9728) advertises an `authorization_servers` entry with a
-  non-empty path (e.g. `https://mcp.example.com/v1/mcp`): this library's
-  discovery always appends `/.well-known/oauth-authorization-server` after
-  the full issuer URL (OpenID Connect Discovery convention), but RFC 8414
-  requires inserting it *before* the path when one is present, and some
-  providers (Datadog, at time of writing) only serve the document at the
-  RFC 8414 location. If servers connected via `oauth` fail discovery,
-  check `<issuer>/.well-known/oauth-authorization-server` vs.
-  `<scheme>://<host>/.well-known/oauth-authorization-server<path>` by hand
-  and set this field to whichever one responds.
+- `authServerMetadataUrl` (optional) overrides automatic discovery of the
+  authorization server's metadata document. Discovery handles issuer paths
+  such as `https://example.com/issuer` by looking up
+  `https://example.com/.well-known/oauth-authorization-server/issuer`.
+  Use this override for a provider with a nonstandard metadata location.
 
-Tokens are persisted to `<user config dir>/mcp-proxy/oauth/<server>.json`
-(e.g. `~/.config/mcp-proxy/oauth/notion.json` on Linux) and refreshed
-automatically using the stored refresh token as they expire. Before the
-daemon can use an `oauth`-configured server, you must authorize it once —
-see the `-authorize` flag in [USAGE.md](USAGE.md).
+Run [`-authorize`](USAGE.md#oauth-authorizing-a-downstream-server) once
+before starting the daemon. The proxy stores `token.json` and the dynamic
+registration `client.json` under
+`<user config dir>/mcp-proxy/oauth/v2/<hash>/`. The hash includes the
+absolute config path or full remote config URL, server key, downstream URL,
+configured client ID and metadata URL override. Changing any of these
+selects a separate store. Use stable config URLs and send rotating
+credentials via headers.
 
-When `clientId` is left empty, the dynamically-registered client (RFC
-7591) is also persisted, to `<user config dir>/mcp-proxy/oauth/<server>@client.json`.
-This matters: registration only happens inside the one-off `-authorize`
-process, so without persisting it, a freshly started daemon would build a
-new OAuth handler with an empty client ID and every token refresh would
-silently be rejected by the provider once the access token expires -
-looking, from the logs, like a refresh failure with no obvious cause.
+The daemon uses the saved registration to refresh expired access tokens.
+See [migration instructions](USAGE.md#migrating-oauth-credentials) for
+older name-based files.
 
+The registration file records the issuer and the provider's token endpoint
+authentication method when supplied. Older files still load with the SDK defaults.
 The client is registered for one `redirectUri`, which is saved with it. The
 provider refuses a sign-in that uses the client with any other, and it does so
 in the browser, where `-authorize` only sees a timeout. So when `redirectUri`
@@ -204,9 +209,12 @@ the old one once the sign-in is approved.
 - `pingInterval` (duration string, default `"30s"`): how often the connection is probed
   to keep it alive and to notice it died. This is how quickly `/_readyz` turns
   `degraded` after a downstream goes away.
-- `logEnabled` (bool): Log each incoming HTTP request (method and path) for this server.
+- `logEnabled` (bool): Log each incoming HTTP method and the redacted server name. Request paths are omitted.
 - `authTokens` ([]string): Valid bearer tokens; requests must include
   `Authorization: Bearer <token>` (a bare token is also accepted).
+  An explicit empty array `[]` disables token authentication for this route,
+  even if the proxy defines default tokens. An omitted key or `null` inherits
+  the proxy defaults.
 - `toolFilter` (object): Selectively expose tools to the proxy:
   - `mode`: `allow` or `block`.
   - `list`: List of tool names.
@@ -234,7 +242,9 @@ the old one once the sign-in is approved.
   that drops is rebuilt in place instead of staying `degraded` until the proxy is
   restarted. Off by default: with the health endpoints, the usual deployment contract is
   that an orchestrator restarts the proxy, so a proxy that repairs itself by default
-  would hide the failure. Ignored when `panicIfInvalid` is true, which keeps failing fast.
+  would hide the failure. At startup, `panicIfInvalid` takes
+  precedence and cancels retries on all other routes. After a successful start,
+  `autoReconnect` still controls recovery.
 - `reconnectInterval` (duration string, default `"15s"`): gap between attempts while a
   downstream with `autoReconnect` is unreachable. Only meaningful with `autoReconnect`.
   It applies to the **startup** retry loop, not to a connection that drops later: a drop

@@ -7,7 +7,7 @@ Run with a local config file mounted into the container:
 ```bash
 docker run -d \
   -p 9090:9090 \
-  -v /path/to/config.json:/config/config.json \
+  -v /path/to/config.json:/config/config.json:ro \
   ghcr.io/tbxark/mcp-proxy:latest
 ```
 
@@ -31,7 +31,7 @@ services:
     image: ghcr.io/tbxark/mcp-proxy:latest
     pull_policy: always
     volumes:
-      - ./config.json:/config/config.json
+      - ./config.json:/config/config.json:ro
     ports:
       - "9090:9090"
     restart: always
@@ -47,7 +47,7 @@ services:
     expose:
       - "80"
     volumes:
-      - ./config.json:/config/config.json
+      - ./config.json:/config/config.json:ro
     command: ["caddy", "file-server", "--root", "/config"]
 
   app:
@@ -65,25 +65,46 @@ services:
 
 When mcp-proxy listens on loopback behind nginx/Caddy, forward the public Host that matches the hostname of `mcpProxy.baseURL` (or use `localhost`): on loopback connections any other Host value is rejected with `403 Forbidden` as DNS-rebinding protection.
 
-## Running as non-root
+## Container permissions
 
-The image runs as root by default. To run as an unprivileged user:
+The image runs the proxy and stdio servers as UID/GID `10001:10001` with
+`HOME=/home/mcp`. Grant that user read access to the mounted config and
+execution rights on any mounted commands. Keep secrets private. On Linux
+you can grant just this UID access with `setfacl -m u:10001:r config.json`.
+
+Mount a writable home to retain OAuth credentials and the `npx` and `uvx`
+caches across container replacements. For a new directory on Linux, run
+`sudo install -d -m 0700 -o 10001 -g 10001 ./mcp-home`.
 
 ```bash
 docker run -d \
-  --user 10001:10001 \
-  -e HOME=/home/mcp \
-  -v mcp-home:/home/mcp \
-  -v /path/to/config.json:/config/config.json \
+  -v "$PWD/mcp-home:/home/mcp" \
+  -v /path/to/config.json:/config/config.json:ro \
   -p 9090:9090 \
   ghcr.io/tbxark/mcp-proxy:latest
 ```
 
-`HOME` must be writable: `npx`/`uvx` keep their package caches there, and OAuth tokens and registered client credentials persist under the user config dir (`$HOME/.config/mcp-proxy/oauth/`). A mounted config file must be readable by that UID.
+Before removing an old root container, back up its
+`/root/.config/mcp-proxy/oauth/` if it has credentials. Copy that directory
+into `./mcp-home/.config/mcp-proxy/oauth/` and make the copy accessible only
+to UID 10001. Run [the migration](USAGE.md#migrating-oauth-credentials)
+with the same mounts and config path as the new container. For example,
+
+```bash
+docker run --rm \
+  -v "$PWD/mcp-home:/home/mcp" \
+  -v /path/to/config.json:/config/config.json:ro \
+  ghcr.io/tbxark/mcp-proxy:latest \
+  -config /config/config.json -migrate-oauth notion
+```
+
+Check existing commands for absolute paths under `/root` and for relative
+paths that depend on the working directory. The new working directory is
+`/home/mcp`. Use separate private home mounts for unrelated deployments.
 
 ## Security Notes
 
 - Prefer `authTokens` per downstream server; only use the `mcpProxy` default when appropriate.
-- If an MCP client cannot set headers, you can embed a token in the route key (e.g. `fetch/<token>`) and route via that path. The token then becomes part of the server name: it shows up in every log line for that server, in the startup route log, and in the unauthenticated `/_readyz` `unhealthy` list. Only use this when the port and the proxy's logs are private.
+- Prefer header authentication. A [token in the route](USAGE.md#auth) can reach clients and reverse proxy logs even when proxy diagnostics hide it.
 - Set `options.panicIfInvalid: true` for critical servers to fail fast on misconfiguration.
 

@@ -141,6 +141,8 @@ fabric.properties
 
 
 /mcp-proxy
+/testdata/oauth-server/oauth-server
+/testdata/stdio-server/stdio-server
 /build
 /dist
 config_prod.json
@@ -150,3 +152,4 @@ config_prod.json
 /.zcode/skills
 skills-lock.json
 /code_review
+/mcp-home/

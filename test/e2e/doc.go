@@ -1,17 +1,8 @@
-// Package e2e holds the end-to-end tests. They drive the compiled mcp-proxy
-// binary as a real process rather than calling into the package, so they live
-// outside the root package and can run in parallel.
+// Package e2e exercises the compiled proxy over real HTTP connections and
+// stdio subprocesses. Tests build the proxy and fixtures once per run, and
+// isolate each process in a temporary home. Use -short to skip this package.
 //
-// The files are:
-//
-//   - helpers_test.go       building, booting and talking to the proxy
-//   - stdio_test.go         proxying a stdio subprocess, over both proxy transports
-//   - stdio_stderr_test.go  a stdio subprocess flooding stderr must not deadlock
-//   - stdio_timeout_test.go a wedged stdio tool call is bounded by timeout
-//   - remote_test.go        proxying a remote sse/streamable-http server
-//   - cli_test.go           the command line: -version, -check-config, -auth-status
-//
-// Everything here spawns processes and binds sockets, so every test skips
-// under -short. Unit tests live next to the code they cover, in the root
-// package.
+// The tests are grouped by transport, CLI commands, configuration, OAuth,
+// protocol negotiation, catalog discovery and reconnection. Shared helpers
+// manage process lifetimes, MCP requests and scripted OAuth redirects.
 package e2e

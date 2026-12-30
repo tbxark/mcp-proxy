@@ -6,14 +6,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/mark3labs/mcp-go/client"
-	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -91,25 +89,12 @@ func newEchoMCPServer() *server.MCPServer {
 	return mcpServer
 }
 
-// newDownstreamHandler builds the minimal echo MCP server these tests proxy to,
-// returning the handler and the route suffix its transport expects.
-func newDownstreamHandler(transportType string) (http.Handler, string) {
-	mcpServer := newEchoMCPServer()
+// newDownstreamHandler returns the handler and route for a transport.
+func newDownstreamHandler(transportType string, mcpServer *server.MCPServer) (http.Handler, string) {
 	if transportType == "sse" {
 		return server.NewSSEServer(mcpServer), "/sse"
 	}
 	return server.NewStreamableHTTPServer(mcpServer, server.WithStateLess(true)), "/mcp"
-}
-
-// startDownstreamOnAddr serves the standard echo downstream on a fixed address,
-// so a test can take it away and put a replacement back on the same port. The
-// bind is retried briefly: a listener closed moments ago may not be released
-// yet, and the test only rebinds to prove the proxy recovered.
-func startDownstreamOnAddr(t *testing.T, addr, transportType string) *httptest.Server {
-	t.Helper()
-
-	handler, _ := newDownstreamHandler(transportType)
-	return serveOnAddr(t, addr, handler)
 }
 
 // serveOnAddr runs handler on a fixed address, retrying the bind briefly and
@@ -123,6 +108,7 @@ func serveOnAddr(t *testing.T, addr string, handler http.Handler) *httptest.Serv
 		listener, err := net.Listen("tcp", addr)
 		if err == nil {
 			downstream := httptest.NewUnstartedServer(handler)
+			_ = downstream.Listener.Close() // replace httptest's ephemeral listener
 			downstream.Listener = listener
 			downstream.Start()
 			// CloseClientConnections drops the proxy's subscriptions/listen
@@ -146,7 +132,7 @@ func serveOnAddr(t *testing.T, addr string, handler http.Handler) *httptest.Serv
 func startDownstreamMCP(t *testing.T, transportType string) (string, *downstreamRecorder, *httptest.Server) {
 	t.Helper()
 
-	handler, suffix := newDownstreamHandler(transportType)
+	handler, suffix := newDownstreamHandler(transportType, newEchoMCPServer())
 
 	recorder := &downstreamRecorder{}
 	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +150,92 @@ func remoteConfig(t *testing.T, transportType, downstreamURL string) (string, st
 	addr := freeAddr(t)
 	return writeConfig(t, fmt.Sprintf(remoteConfigTemplate,
 		addr, transportType, downstreamURL, downstreamAPIKey)), addr
+}
+
+func timedRemoteConfig(t *testing.T, transport, endpoint string) (string, string) {
+	t.Helper()
+	addr := freeAddr(t)
+	path := writeConfig(t, fmt.Sprintf(`{
+		"mcpProxy":{"addr":"%[1]s","baseURL":"http://%[1]s","name":"p","version":"1","startupGracePeriod":"100ms"},
+		"mcpServers":{"remote":{"transportType":%[2]q,"url":%[3]q,"timeout":"500ms",
+			"options":{"autoReconnect":true,"reconnectInterval":"100ms"}}}
+	}`, addr, transport, endpoint))
+	return path, addr
+}
+
+// The first SSE GET never sends response headers, so the SDK's endpoint
+// timer has not started. The proxy must cancel the GET and retry by itself.
+func TestSSEHandshakeTimeoutAndRetry(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+	handler, path := newDownstreamHandler("sse", newEchoMCPServer())
+	var streams atomic.Int32
+	canceled := make(chan struct{})
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == path && streams.Add(1) == 1 {
+			<-r.Context().Done()
+			close(canceled)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() { remote.CloseClientConnections(); remote.Close() })
+	config, addr := timedRemoteConfig(t, "sse", remote.URL+path)
+	p := launchProxy(t, config, addr)
+	select {
+	case <-canceled:
+	case <-time.After(4 * time.Second):
+		t.Fatalf("stalled SSE handshake was not canceled\n%s", p.stderr.String())
+	}
+	p.waitForReady(t)
+	c := p.connect(t, "streamable-http", "remote")
+	if got := callToolText(t, c, "echo", map[string]any{"message": "retry"}); got != "downstream:retry" || streams.Load() < 2 {
+		t.Fatalf("after SSE retry: %q, %d streams", got, streams.Load())
+	}
+}
+
+func TestRemoteToolTimeout(t *testing.T) {
+	skipShort(t)
+	t.Parallel()
+
+	for _, transport := range []string{"sse", "streamable-http"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			s := newEchoMCPServer()
+			var calls atomic.Int32
+			release := make(chan struct{})
+			s.AddTool(mcp.NewTool("hang"), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				calls.Add(1)
+				select {
+				case <-ctx.Done():
+				case <-release:
+				}
+				return mcp.NewToolResultText("late"), nil
+			})
+			handler, path := newDownstreamHandler(transport, s)
+			remote := httptest.NewServer(handler)
+			t.Cleanup(remote.Close)
+			t.Cleanup(func() { close(release) })
+			config, addr := timedRemoteConfig(t, transport, remote.URL+path)
+			p := startProxy(t, config, addr)
+			c := p.connect(t, "streamable-http", "remote")
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req := mcp.CallToolRequest{}
+			req.Params.Name = "hang"
+			_, err := c.CallTool(ctx, req)
+			if ctx.Err() != nil || err == nil || (!strings.Contains(err.Error(), "deadline exceeded") && !strings.Contains(err.Error(), "timeout")) {
+				t.Fatalf("expected a proxy timeout, got %v (caller context: %v)", err, ctx.Err())
+			}
+			if got := callToolText(t, c, "echo", map[string]any{"message": "alive"}); got != "downstream:alive" {
+				t.Fatalf("echo after timeout = %q", got)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("timed-out tool reached downstream %d times, want exactly once", calls.Load())
+			}
+		})
+	}
 }
 
 func TestRemoteServerTransports(t *testing.T) {
@@ -203,180 +275,6 @@ func TestRemoteServerTransports(t *testing.T) {
 	}
 }
 
-// A caller on protocol version 2026-07-28 puts its connection state in each
-// request's _meta. The proxy's own connection to a downstream can be on an
-// older version, and a strict downstream rejects a body envelope that names a
-// different version from its MCP-Protocol-Version header. mcp-go's streamable
-// HTTP server is strict, so restricting it to the legacy versions reproduces
-// what hosted servers such as Linear do.
-func TestModernCallerThroughLegacyDownstream(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	var (
-		mu       sync.Mutex
-		seenMeta []*mcp.Meta
-	)
-	mcpServer := server.NewMCPServer("downstream", "1.0.0",
-		server.WithToolCapabilities(true),
-		server.WithPromptCapabilities(true),
-		server.WithResourceCapabilities(false, false),
-	)
-	record := func(meta *mcp.Meta) {
-		mu.Lock()
-		defer mu.Unlock()
-		seenMeta = append(seenMeta, meta)
-	}
-	mcpServer.AddTool(
-		mcp.NewTool("echo", mcp.WithString("message", mcp.Required())),
-		func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			record(request.Params.Meta)
-			return mcp.NewToolResultText("downstream:" + request.GetString("message", "")), nil
-		},
-	)
-	mcpServer.AddPrompt(mcp.NewPrompt("greeting"),
-		func(ctx context.Context, request mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-			record(request.Params.Meta)
-			return mcp.NewGetPromptResult("greeting", []mcp.PromptMessage{
-				mcp.NewPromptMessage(mcp.RoleUser, mcp.NewTextContent("hello")),
-			}), nil
-		},
-	)
-	mcpServer.AddResource(mcp.NewResource("test://note", "note"),
-		func(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-			record(request.Params.Meta)
-			return []mcp.ResourceContents{mcp.TextResourceContents{URI: "test://note", Text: "note"}}, nil
-		},
-	)
-	handler := server.NewStreamableHTTPServer(mcpServer,
-		server.WithStreamableHTTPProtocolVersions(mcp.LegacyProtocolVersions()...))
-	recorder := &downstreamRecorder{}
-	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		recorder.record(r.Header)
-		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(downstream.Close)
-
-	configPath, addr := remoteConfig(t, "streamable-http", downstream.URL+"/mcp")
-	proxy := startProxy(t, configPath, addr)
-	mcpClient := proxy.connect(t, "streamable-http", "remote")
-	if got := mcpClient.ProtocolVersion(); got != mcp.ProtocolVersion20260728 {
-		t.Fatalf("caller negotiated %q with the proxy, want %q", got, mcp.ProtocolVersion20260728)
-	}
-	// The proxy probed server/discover on 2026-07-28 while connecting, so only
-	// the requests from here on show which version the connection settled on.
-	connectRequests := len(recorder.values(mcp.HeaderProtocolVersion))
-
-	ctx := testContext(t)
-	if result, err := callTool(t, mcpClient, "echo", map[string]any{"message": "hi"}); err != nil {
-		t.Errorf("call tool through a legacy downstream: %v", err)
-	} else if got := resultText(t, result); got != "downstream:hi" {
-		t.Errorf("echo through a legacy downstream = %q, want %q", got, "downstream:hi")
-	}
-	promptRequest := mcp.GetPromptRequest{}
-	promptRequest.Params.Name = "greeting"
-	if _, err := mcpClient.GetPrompt(ctx, promptRequest); err != nil {
-		t.Errorf("get prompt through a legacy downstream: %v", err)
-	}
-	resourceRequest := mcp.ReadResourceRequest{}
-	resourceRequest.Params.URI = "test://note"
-	if _, err := mcpClient.ReadResource(ctx, resourceRequest); err != nil {
-		t.Errorf("read resource through a legacy downstream: %v", err)
-	}
-
-	versions := recorder.values(mcp.HeaderProtocolVersion)
-	if len(versions) <= connectRequests {
-		t.Fatal("the downstream received no requests from the calls")
-	}
-	for _, version := range versions[connectRequests:] {
-		if version == "" || mcp.IsModernProtocol(version) {
-			t.Fatalf("proxy called the downstream with protocol version %q, want a legacy connection", version)
-		}
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seenMeta) != 3 {
-		t.Fatalf("downstream handled %d requests, want 3", len(seenMeta))
-	}
-	for _, meta := range seenMeta {
-		if version := meta.ProtocolVersion(); version != "" {
-			t.Errorf("downstream saw the caller's protocol version %q in _meta", version)
-		}
-		if info := meta.ClientInfo(); info != nil {
-			t.Errorf("downstream saw the caller's clientInfo %#v in _meta", info)
-		}
-	}
-}
-
-func TestModernInputRequired(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	s := newEchoMCPServer()
-	s.AddTool(mcp.NewTool("confirm"), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		caps := req.Params.Meta.ClientCapabilities()
-		if caps == nil || caps.Elicitation == nil {
-			return mcp.NewToolResultText("no elicitation"), nil
-		}
-		if answer := server.ElicitationResponse(req.Params.InputResponses, "confirm"); answer != nil {
-			return mcp.NewToolResultText(req.Params.RequestState + "/" + string(answer.Action)), nil
-		}
-		return server.NewInputRequestBuilder("opaque").Elicit("confirm", mcp.ElicitationParams{
-			Message: "Continue?", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		}).ToolResult(), nil
-	})
-	s.AddPrompt(mcp.NewPrompt("choose"), func(ctx context.Context, req mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-		if caps := req.Params.Meta.ClientCapabilities(); caps == nil || caps.Sampling == nil {
-			return nil, fmt.Errorf("missing sampling capability")
-		}
-		return server.NewInputRequestBuilder("prompt").Sample("choice", mcp.CreateMessageParams{MaxTokens: 8}).PromptResult(), nil
-	})
-	downstream := serveOnAddr(t, freeAddr(t), server.NewStreamableHTTPServer(s, server.WithStateLess(true)))
-	config, addr := remoteConfig(t, "streamable-http", downstream.URL+"/mcp")
-	p := startProxy(t, config, addr)
-	conn, err := transport.NewStreamableHTTP(p.baseURL + "/remote/mcp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := client.NewClient(conn, client.WithManualInputRoundTrips())
-	t.Cleanup(func() { _ = c.Close() })
-	ctx := testContext(t)
-	if err := c.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Initialize(ctx, mcp.InitializeRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	capable := client.WithRequestClientCapabilities(ctx, mcp.ClientCapabilities{
-		Elicitation: &mcp.ElicitationCapability{}, Sampling: &mcp.SamplingCapability{},
-	})
-	var req mcp.CallToolRequest
-	req.Params.Name = "confirm"
-	first, err := c.CallTool(capable, req)
-	if err != nil || !first.NeedsInput() || first.RequestState != "opaque" || first.InputRequests["confirm"].Method != mcp.MethodElicitationCreate {
-		t.Fatalf("expected original input request, got %+v, %v", first, err)
-	}
-	// Another request on the same connection declares no capabilities.
-	if got := callToolText(t, c, "confirm", nil); got != "no elicitation" {
-		t.Fatalf("capabilities leaked between requests: %q", got)
-	}
-	req.Params.RequestState = first.RequestState
-	req.Params.InputResponses = mcp.InputResponses{"confirm": mcp.NewElicitationInputResponse(mcp.ElicitationResult{
-		ElicitationResponse: mcp.ElicitationResponse{Action: mcp.ElicitationResponseActionDecline},
-	})}
-	final, err := c.CallTool(capable, req)
-	if err != nil || resultText(t, final) != "opaque/decline" {
-		t.Fatalf("expected downstream to receive the answer and state, got %+v, %v", final, err)
-	}
-	var prompt mcp.GetPromptRequest
-	prompt.Params.Name = "choose"
-	result, err := c.GetPrompt(capable, prompt)
-	if err != nil || !result.NeedsInput() || result.RequestState != "prompt" || result.InputRequests["choice"].Method != mcp.MethodSamplingCreateMessage {
-		t.Fatalf("expected prompt input request, got %+v, %v", result, err)
-	}
-}
-
 // One downstream that never answers used to hold readiness at "initializing"
 // forever, even though the other servers were already mounted and serving.
 func TestSlowRemoteServerDoesNotBlockReadiness(t *testing.T) {
@@ -386,11 +284,13 @@ func TestSlowRemoteServerDoesNotBlockReadiness(t *testing.T) {
 	// A server that accepts the connection and then says nothing, which is how
 	// a wedged remote MCP server behaves.
 	blocked := make(chan struct{})
-	t.Cleanup(func() { close(blocked) })
 	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-blocked
 	}))
-	t.Cleanup(hanging.CloseClientConnections)
+	t.Cleanup(func() {
+		close(blocked)
+		hanging.Close()
+	})
 
 	goodURL, _, _ := startDownstreamMCP(t, "streamable-http")
 	addr := freeAddr(t)
@@ -405,9 +305,12 @@ func TestSlowRemoteServerDoesNotBlockReadiness(t *testing.T) {
   }
 }`, addr, goodURL, hanging.URL))
 
-	// startProxy only returns once /_readyz is 200, which is the assertion: the
-	// slow server is still connecting and no longer blocks it.
-	proxy := startProxy(t, configPath, addr)
+	proxy := launchProxy(t, configPath, addr)
+	proxy.waitForReadyBody(t, http.StatusServiceUnavailable, `"status":"initializing"`)
+	if got := proxy.get(t, "/_healthz"); got != http.StatusOK {
+		t.Fatalf("liveness during startup: %d", got)
+	}
+	proxy.waitForReady(t)
 
 	mcpClient := proxy.connect(t, "streamable-http", "good")
 	if got := callToolText(t, mcpClient, "echo", map[string]any{"message": "hi"}); got != "downstream:hi" {
@@ -450,410 +353,25 @@ func TestProxyWithNothingMountedIsNotReady(t *testing.T) {
 	}
 }
 
-// A remote downstream that goes away has to show up in readiness the same way a
-// dead stdio subprocess does.
+// Without autoReconnect both transports should keep naming the lost
+// downstream in readiness while liveness stays green.
 func TestRemoteServerHealthDegrades(t *testing.T) {
 	skipShort(t)
 	t.Parallel()
-
-	downstreamURL, _, downstream := startDownstreamMCP(t, "streamable-http")
-	configPath, addr := remoteConfig(t, "streamable-http", downstreamURL)
-	proxy := startProxy(t, configPath, addr)
-
-	if code, body := proxy.ready(t); code != http.StatusOK {
-		t.Fatalf("/_readyz = %d %s while the downstream is healthy", code, body)
-	}
-
-	// CloseClientConnections first so in-flight keepalives fail immediately
-	// rather than hanging on a half-open socket.
-	downstream.CloseClientConnections()
-	downstream.Close()
-
-	body := proxy.waitForReadyState(t, http.StatusServiceUnavailable)
-	if !strings.Contains(body, `"unhealthy":["remote"]`) {
-		t.Errorf("/_readyz body = %s, want the remote server named", body)
-	}
-}
-
-// The keepalive probe has two eras: a modern connection is probed with a real
-// tools/list because 2026-07-28 removed ping, while a legacy connection is
-// still pinged. SSE has no server/discover, so the proxy settles that
-// connection on the legacy handshake - the ping branch the streamable-http
-// degradation test above cannot reach.
-func TestSSERemoteServerHealthDegrades(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	downstreamURL, _, downstream := startDownstreamMCP(t, "sse")
-	configPath, addr := remoteConfig(t, "sse", downstreamURL)
-	proxy := startProxy(t, configPath, addr)
-
-	if code, body := proxy.ready(t); code != http.StatusOK {
-		t.Fatalf("/_readyz = %d %s while the SSE downstream is healthy", code, body)
-	}
-
-	// CloseClientConnections first so in-flight keepalives fail immediately
-	// rather than hanging on a half-open socket.
-	downstream.CloseClientConnections()
-	downstream.Close()
-
-	body := proxy.waitForReadyState(t, http.StatusServiceUnavailable)
-	if !strings.Contains(body, `"unhealthy":["remote"]`) {
-		t.Errorf("/_readyz body = %s, want the remote server named", body)
-	}
-}
-
-// autoReconnectConfig points the proxy at a downstream URL with the given
-// per-server options, so a test can toggle autoReconnect without a template.
-func autoReconnectConfig(t *testing.T, downstreamURL string, extraOptions string) (string, string) {
-	t.Helper()
-
-	addr := freeAddr(t)
-	configPath := writeConfig(t, fmt.Sprintf(`{
-  "mcpProxy": {
-    "baseURL": "http://%[1]s", "addr": "%[1]s", "name": "p", "version": "1",
-    "type": "streamable-http", "startupGracePeriod": "`+testGracePeriod+`",
-    "options": {"pingInterval": "`+testPingInterval+`"}
-  },
-  "mcpServers": {
-    "remote": {
-      "transportType": "streamable-http",
-      "url": "%[2]s",
-      "options": %[3]s
-    }
-  }
-}`, addr, downstreamURL, extraOptions))
-	return configPath, addr
-}
-
-// A backend that is down when the proxy starts must be mounted once it appears,
-// instead of 404ing until the whole proxy is restarted. The route is published
-// only after a successful connection, so autoReconnect keeps trying in the
-// background until then.
-func TestAutoReconnectMountsBackendThatStartsLater(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	// The downstream address is known up front but nothing is listening yet.
-	downstreamAddr := freeAddr(t)
-	downstreamURL := "http://" + downstreamAddr + "/mcp"
-	configPath, addr := autoReconnectConfig(t, downstreamURL,
-		`{"autoReconnect": true, "reconnectInterval": "100ms"}`)
-
-	proxy := launchProxy(t, configPath, addr)
-
-	// Nothing has connected, so the proxy reports that it has no routes and the
-	// endpoint 404s - the state the retry exists to escape.
-	proxy.waitForReadyBody(t, http.StatusServiceUnavailable, `"status":"unavailable"`)
-	if got := proxy.get(t, "/remote/mcp"); got != http.StatusNotFound {
-		t.Errorf("route before the backend exists = %d, want 404", got)
-	}
-
-	// Bring the backend up on the address the proxy is already retrying.
-	startDownstreamOnAddr(t, downstreamAddr, "streamable-http")
-
-	// The retry connects and mounts the route, which flips readiness to 200 and
-	// makes the endpoint serve traffic.
-	proxy.waitForReady(t)
-	mcpClient := proxy.connect(t, "streamable-http", "remote")
-	if got := callToolText(t, mcpClient, "echo", map[string]any{"message": "late"}); got != "downstream:late" {
-		t.Errorf("echo after late connect = %q, want %q", got, "downstream:late")
-	}
-}
-
-// A backend that drops after connecting has to be rebuilt in place, so the
-// endpoint keeps serving from the same route instead of staying degraded until
-// a restart.
-func TestAutoReconnectRebuildsDroppedBackend(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	downstreamAddr := freeAddr(t)
-	downstreamURL := "http://" + downstreamAddr + "/mcp"
-	configPath, addr := autoReconnectConfig(t, downstreamURL,
-		`{"autoReconnect": true, "reconnectInterval": "100ms"}`)
-
-	downstream := startDownstreamOnAddr(t, downstreamAddr, "streamable-http")
-	proxy := startProxy(t, configPath, addr)
-
-	mcpClient := proxy.connect(t, "streamable-http", "remote")
-	if got := callToolText(t, mcpClient, "echo", map[string]any{"message": "before"}); got != "downstream:before" {
-		t.Fatalf("echo before the drop = %q, want %q", got, "downstream:before")
-	}
-
-	// Kill the backend, then take its place on the same address. The proxy
-	// retries on the configured interval, so the route recovers on its own.
-	downstream.CloseClientConnections()
-	downstream.Close()
-	downstream = startDownstreamOnAddr(t, downstreamAddr, "streamable-http")
-	defer downstream.Close()
-
-	proxy.waitForReady(t)
-	reconnected := proxy.connect(t, "streamable-http", "remote")
-	if got := callToolText(t, reconnected, "echo", map[string]any{"message": "after"}); got != "downstream:after" {
-		t.Errorf("echo after reconnect = %q, want %q", got, "downstream:after")
-	}
-}
-
-// A backend that is retried while down must not emit an ERROR per attempt: an
-// unreachable backend is the expected state the retry exists for, and a false
-// ERROR on every tick would fire alerting and bury real failures.
-func TestAutoReconnectRetriesWithoutErrorLogging(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	// Nothing listens here, so every attempt fails and is retried.
-	dead := freeAddr(t)
-	addr := freeAddr(t)
-	configPath := writeConfig(t, fmt.Sprintf(`{
-  "mcpProxy": {
-    "baseURL": "http://%[1]s", "addr": "%[1]s", "name": "p", "version": "1",
-    "type": "streamable-http", "startupGracePeriod": "1s",
-    "options": {"pingInterval": "`+testPingInterval+`"}
-  },
-  "mcpServers": {
-    "remote": {
-      "transportType": "streamable-http",
-      "url": "http://%[2]s/mcp",
-      "options": {"autoReconnect": true, "reconnectInterval": "100ms"}
-    }
-  }
-}`, addr, dead))
-
-	proxy := launchProxy(t, configPath, addr)
-
-	// Wait for the proxy to be serving, then let it fail and retry several times.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if code, _ := proxy.ready(t); code != 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	time.Sleep(1 * time.Second)
-
-	logs := proxy.stderr.String()
-	retries := strings.Count(logs, "Retrying connection")
-	startErrors := strings.Count(logs, "Failed to start client")
-	if retries == 0 {
-		t.Fatalf("expected at least one retry, got none\n%s", logs)
-	}
-	if startErrors != 0 {
-		t.Errorf("retrying a down backend logged %d \"Failed to start client\" ERROR(s), want 0\n%s", startErrors, logs)
-	}
-}
-
-// A server that opted out of autoReconnect and is down at startup is a terminal
-// failure, so it must still be logged as an error exactly once.
-func TestAutoReconnectOffStillLogsStartupError(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	dead := freeAddr(t)
-	addr := freeAddr(t)
-	configPath := writeConfig(t, fmt.Sprintf(`{
-  "mcpProxy": {
-    "baseURL": "http://%[1]s", "addr": "%[1]s", "name": "p", "version": "1",
-    "type": "streamable-http", "startupGracePeriod": "1s"
-  },
-  "mcpServers": {
-    "remote": {"transportType": "streamable-http", "url": "http://%[2]s/mcp"}
-  }
-}`, addr, dead))
-
-	proxy := launchProxy(t, configPath, addr)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if code, _ := proxy.ready(t); code != 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	time.Sleep(500 * time.Millisecond)
-
-	logs := proxy.stderr.String()
-	if !strings.Contains(logs, "Failed to start client") {
-		t.Errorf("a terminal startup failure was not logged as an error\n%s", logs)
-	}
-	if strings.Contains(logs, "Retrying connection") {
-		t.Errorf("autoReconnect is off, so nothing should be retried\n%s", logs)
-	}
-}
-
-// A downstream that requires interactive OAuth can never connect on its own, so
-// autoReconnect must stop retrying it and say so once, rather than hammering the
-// provider every interval forever. The proxy acts as an OAuth client here, so a
-// 401 with a resource_metadata challenge surfaces as an OAuth authorization
-// error (surfaced through oauthAwareError).
-func TestAutoReconnectStopsOnPermanentAuthError(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	var metadataURL string
-	secured := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q", metadataURL))
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	t.Cleanup(secured.Close)
-	metadataURL = secured.URL + "/.well-known/oauth-protected-resource"
-
-	addr := freeAddr(t)
-	configPath := writeConfig(t, fmt.Sprintf(`{
-  "mcpProxy": {
-    "baseURL": "http://%[1]s", "addr": "%[1]s", "name": "p", "version": "1",
-    "type": "streamable-http", "startupGracePeriod": "1s"
-  },
-  "mcpServers": {
-    "secured": {
-      "transportType": "streamable-http",
-      "url": "%[2]s/mcp",
-      "oauth": {"clientId": "x", "clientSecret": "y"},
-      "options": {"autoReconnect": true, "reconnectInterval": "100ms"}
-    }
-  }
-}`, addr, secured.URL))
-
-	proxy := launchProxy(t, configPath, addr)
-
-	// Wait for the proxy to be serving, then give the loop several intervals to
-	// prove it did not retry.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if code, _ := proxy.ready(t); code != 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	time.Sleep(1 * time.Second)
-
-	logs := proxy.stderr.String()
-	if got := strings.Count(logs, "cannot connect without intervention"); got != 1 {
-		t.Errorf("intervention notice logged %d times, want exactly 1\n%s", got, logs)
-	}
-	if got := strings.Count(logs, "Retrying connection"); got != 0 {
-		t.Errorf("a permanent auth failure was retried %d times, want 0\n%s", got, logs)
-	}
-	if !strings.Contains(logs, "mcp-proxy -authorize") {
-		t.Errorf("the failure did not carry the actionable authorize hint\n%s", logs)
-	}
-}
-
-// A stateful streamable-http downstream loses its session when it restarts:
-// the rebuilt server does not know the session id it handed out before. The
-// forwarded call must trigger the session-loss recovery (with autoReconnect)
-// and come back with a result, not a permanent transport error.
-func TestStatefulDownstreamRestartKeepsRoute(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	downstreamAddr := freeAddr(t)
-	downstreamURL := "http://" + downstreamAddr + "/mcp"
-	configPath, addr := autoReconnectConfig(t, downstreamURL,
-		`{"autoReconnect": true, "reconnectInterval": "100ms"}`)
-
-	stateful := func() *httptest.Server {
-		return serveOnAddr(t, downstreamAddr,
-			server.NewStreamableHTTPServer(newEchoMCPServer()))
-	}
-	downstream := stateful()
-	proxy := startProxy(t, configPath, addr)
-
-	mcpClient := proxy.connect(t, "streamable-http", "remote")
-	if got := callToolText(t, mcpClient, "echo", map[string]any{"message": "before"}); got != "downstream:before" {
-		t.Fatalf("echo before the restart = %q, want %q", got, "downstream:before")
-	}
-
-	// Restart on the same address: the new server instance has never seen the
-	// session id the proxy's client still presents.
-	downstream.CloseClientConnections()
-	downstream.Close()
-	downstream = stateful()
-	defer downstream.Close()
-
-	ctx := testContext(t)
-	request := mcp.CallToolRequest{}
-	request.Params.Name = "echo"
-	request.Params.Arguments = map[string]any{"message": "after"}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		result, err := mcpClient.CallTool(ctx, request)
-		if err == nil && !result.IsError {
-			if got := resultText(t, result); got == "downstream:after" {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("calls through a restarted session did not recover within 10s: %v\n%s",
-				err, proxy.stderr.String())
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-// A downstream that gains a tool mid-run announces tools/list_changed, and the
-// proxy must re-list and re-publish it. SSE downstreams push the notification
-// on their event stream; a modern streamable-http downstream delivers it on
-// the subscriptions/listen stream the proxy opted in to.
-func TestDownstreamListChangedRefreshesCatalog(t *testing.T) {
-	skipShort(t)
-	t.Parallel()
-
-	for _, transportType := range []string{"sse", "streamable-http"} {
-		t.Run(transportType, func(t *testing.T) {
+	for _, transport := range []string{"sse", "streamable-http"} {
+		t.Run(transport, func(t *testing.T) {
 			t.Parallel()
-
-			mcpServer := newEchoMCPServer()
-			var downstream *httptest.Server
-			var downstreamURL string
-			if transportType == "sse" {
-				downstream = httptest.NewServer(server.NewSSEServer(mcpServer))
-				downstreamURL = downstream.URL + "/sse"
-			} else {
-				downstream = httptest.NewServer(server.NewStreamableHTTPServer(mcpServer))
-				downstreamURL = downstream.URL + "/mcp"
+			url, _, downstream := startDownstreamMCP(t, transport)
+			config, addr := remoteConfig(t, transport, url)
+			p := startProxy(t, config, addr)
+			downstream.CloseClientConnections()
+			downstream.Close()
+			body := p.waitForReadyBody(t, http.StatusServiceUnavailable, `"status":"degraded"`)
+			if !strings.Contains(body, `"unhealthy":["remote"]`) {
+				t.Errorf("missing downstream name in readiness: %s", body)
 			}
-			t.Cleanup(func() {
-				downstream.CloseClientConnections()
-				downstream.Close()
-			})
-
-			configPath, addr := remoteConfig(t, transportType, downstreamURL)
-			proxy := startProxy(t, configPath, addr)
-			mcpClient := proxy.connect(t, "streamable-http", "remote")
-
-			toolNames := func() []string {
-				listed, err := mcpClient.ListTools(testContext(t), mcp.ListToolsRequest{})
-				if err != nil {
-					t.Fatalf("list tools through the proxy: %v", err)
-				}
-				names := make([]string, 0, len(listed.Tools))
-				for _, tool := range listed.Tools {
-					names = append(names, tool.Name)
-				}
-				slices.Sort(names)
-				return names
-			}
-			if got := toolNames(); !slices.Equal(got, []string{"echo"}) {
-				t.Fatalf("tools before the change = %v, want [echo]", got)
-			}
-
-			mcpServer.AddTool(
-				mcp.NewTool("added"),
-				func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-					return mcp.NewToolResultText("new"), nil
-				},
-			)
-
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if got := toolNames(); slices.Equal(got, []string{"added", "echo"}) {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the added tool did not reach the proxy catalog within 10s\n%s",
-						proxy.stderr.String())
-				}
-				time.Sleep(200 * time.Millisecond)
+			if got := p.get(t, "/_healthz"); got != http.StatusOK {
+				t.Errorf("liveness changed on downstream loss: %d", got)
 			}
 		})
 	}

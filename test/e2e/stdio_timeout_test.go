@@ -8,17 +8,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// A stdio downstream that accepts a tool call and never answers must not be
-// able to wedge the proxy.
-//
-// sse and streamable-http clients are built with a response timeout taken from
-// mcpServers.<name>.timeout, but the stdio branch of newMCPClient passes no
-// options at all, so a stdio call inherits only the caller's context. When the
-// caller is patient (or its own deadline is long), the forwarded request waits
-// forever: the single stdio channel stays occupied, the keepalive ping can no
-// longer get a reply, and after pingFailureThreshold probes the client is
-// marked unhealthy and stays that way until the process is restarted. Every
-// caller of that server loses it, not just the one that made the bad call.
+// A call that never completes must time out without wedging the pipe.
 func TestStdioToolCallIsBounded(t *testing.T) {
 	skipShort(t)
 	t.Parallel()
@@ -43,29 +33,12 @@ func TestStdioToolCallIsBounded(t *testing.T) {
 	if err == nil {
 		t.Fatal("CallTool(hang) succeeded, want an error: the downstream never answers")
 	}
-	if elapsed > 25*time.Second {
-		t.Errorf("CallTool(hang) took %v, want it bounded well under the caller's 30s deadline", elapsed)
+	if elapsed < 2*time.Second || elapsed > 10*time.Second {
+		t.Errorf("CallTool(hang) took %v, want close to the configured %s", elapsed, testStdioTimeout)
 	}
 
-	// The point of the bound: the server survives. A wedged stdio channel takes
-	// out every later call, which is the difference between one failed request
-	// and an outage for all clients of this downstream. ListTools is a real
-	// round-trip; Ping would not be one, since the protocol removed it and a
-	// modern client answers it without sending anything.
-	listCtx, listCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer listCancel()
-	if _, err := mcpClient.ListTools(listCtx, mcp.ListToolsRequest{}); err != nil {
-		t.Fatalf("ListTools after a hung tool call: %v; the downstream is unusable", err)
-	}
-
-	// And a normal call still works, so the recovery is real rather than the
-	// channel merely accepting new writes.
-	echoCtx, echoCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer echoCancel()
-	echo := mcp.CallToolRequest{}
-	echo.Params.Name = "echo"
-	echo.Params.Arguments = map[string]any{"message": "alive"}
-	if _, err := mcpClient.CallTool(echoCtx, echo); err != nil {
-		t.Fatalf("echo after a hung tool call: %v; the downstream never recovered", err)
+	// Listing would only hit the proxy's cache. Require a downstream response.
+	if got := callToolText(t, mcpClient, "echo", map[string]any{"message": "alive"}); got != "alive" {
+		t.Fatalf("echo after timeout = %q", got)
 	}
 }

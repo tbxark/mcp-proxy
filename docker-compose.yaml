@@ -3,7 +3,7 @@ services:
     image: ghcr.io/tbxark/mcp-proxy:latest
     pull_policy: always
     volumes:
-      - ./config.json:/config/config.json
+      - ./config.json:/config/config.json:ro
     ports:
       - "9090:9090"
     restart: always
@@ -17,7 +17,7 @@ services:
 #    expose:
 #      - "80"
 #    volumes:
-#      - ./config.json:/config/config.json
+#      - ./config.json:/config/config.json:ro
 #    command: ["caddy", "file-server", "--root", "/config"]
 #
 #  app:

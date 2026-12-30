@@ -1,305 +1,207 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="en">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>mcp-proxy</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        .config-area {
-            height: 500px;
-            resize: none;
-        }
-
-        .converter-container {
-            min-height: 80vh;
-        }
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mcp-proxy · Configuration builder and documentation</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="builder.js"></script>
 </head>
-<body>
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-    <div class="container">
-        <a class="navbar-brand" href="#">mcp-proxy</a>
-        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
-            <span class="navbar-toggler-icon"></span>
-        </button>
-        <div class="collapse navbar-collapse" id="navbarNav">
-            <ul class="navbar-nav me-auto">
-                <li class="nav-item">
-                    <a class="nav-link active" href="#">Home</a>
-                </li>
-                <li class="nav-item">
-                    <a class="nav-link" href="https://github.com/TBXark/mcp-proxy" target="_blank">GitHub</a>
-                </li>
-                <li class="nav-item">
-                    <a class="nav-link" href="#features">Feature</a>
-                </li>
-            </ul>
-        </div>
+<body id="builder">
+  <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+    <symbol id="layers" viewBox="0 0 32 32" fill="currentColor" stroke="none">
+      <path d="M2 9q-1-1 0-2l13-6q1-.5 2 0l13 6q1 1 0 2l-13 6q-1 .5-2 0Z"/>
+      <path d="m2 15 4-2 9 4q1 .5 2 0l9-4 4 2q1 1 0 2l-13 6q-1 .5-2 0L2 17q-1-1 0-2Z"/>
+      <path d="m2 23 4-2 9 4q1 .5 2 0l9-4 4 2q1 1 0 2l-13 6q-1 .5-2 0L2 25q-1-1 0-2Z"/>
+    </symbol>
+    <symbol id="github" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+      <path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.3-1.7-1.3-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.32 3.19 1.19a11.1 11.1 0 0 1 5.82 0c2.21-1.51 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
+    </symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></symbol>
+    <symbol id="servers" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1M6 17.5h1"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="braces" viewBox="0 0 24 24"><path d="M9 3H7Q5 3 5 5v5l-3 2 3 2v5q0 2 2 2h2M15 3h2q2 0 2 2v5l3 2-3 2v5q0 2-2 2h-2"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+  </svg>
+  <header>
+    <nav class="wrap">
+      <a class="brand" href="#builder"><svg><use href="#layers"/></svg>mcp-proxy</a>
+      <a class="build-link" href="#builder"><svg><use href="#tune"/></svg>Config builder</a>
+      <a class="docs-link" href="#documentation"><svg><use href="#book"/></svg>Documentation</a>
+      <a class="repo" href="https://github.com/TBXark/mcp-proxy" target="_blank" rel="noopener"><svg><use href="#github"/></svg>GitHub<svg><use href="#external"/></svg></a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <div class="intro">
+      <h1>Configuration builder</h1>
+      <p>Set up your proxy and MCP servers, then export <code>config.json</code>.</p>
     </div>
-</nav>
-<main class="container my-5">
-    <div class="row mb-5">
-        <div class="col-12 text-center">
-            <h1 class="display-4">mcp-proxy</h1>
-            <p class="lead">An MCP proxy server that aggregates and serves multiple MCP resource servers through a single HTTP server.</p>
-        </div>
-    </div>
-    <div class="row mb-5">
-        <div class="col-8 offset-2">
-            <div class="card bg-dark text-white">
-                <div class="card-header d-flex align-items-center">
-                    <div class="d-flex me-3">
-                        <div class="rounded-circle bg-danger me-2" style="width: 12px; height: 12px;"></div>
-                        <div class="rounded-circle bg-warning me-2" style="width: 12px; height: 12px;"></div>
-                        <div class="rounded-circle bg-success" style="width: 12px; height: 12px;"></div>
-                    </div>
-                </div>
-                <div class="card-body p-0">
-                <pre class="m-0 p-3"
-                     style="font-family: monospace; background-color: #1e1e1e; border-radius: 0 0 0.375rem 0.375rem;">
-<code class="text-white"><span class="text-success">$</span> docker run -d -p 9090:9090 -v ./config.json:/config/config.json ghcr.io/tbxark/mcp-proxy:latest
-</code></pre>
-                </div>
+    <noscript>Enable JavaScript to generate a configuration. The documentation is available below.</noscript>
+    <div class="workspace">
+      <form id="editor" autocomplete="off" spellcheck="false" novalidate>
+        <details class="card" id="proxy" open>
+          <summary class="heading"><svg><use href="#tune"/></svg>Proxy settings<svg class="arrow"><use href="#chevron"/></svg></summary>
+          <div class="fields">
+            <label>Base URL<input name="baseURL" value="http://localhost:9090" placeholder="https://mcp.example.com"></label>
+            <label>Listen address<input name="addr" value="127.0.0.1:9090" placeholder=":9090"></label>
+            <label>Proxy name<input name="name" value="MCP Proxy"></label>
+            <label>Version<input name="version" value="1.0.0"></label>
+            <fieldset class="wide">
+              <legend>Transport</legend>
+              <div class="choices">
+                <label><input type="radio" name="type" value="streamable-http" checked>Streamable HTTP</label>
+                <label><input type="radio" name="type" value="sse">SSE</label>
+              </div>
+            </fieldset>
+          </div>
+          <details class="advanced">
+            <summary><svg class="arrow"><use href="#chevron"/></svg>Advanced options</summary>
+            <div class="fields">
+              <label>Startup grace period<input name="startupGracePeriod" placeholder="30s"></label>
+              <div class="options wide"></div>
             </div>
+          </details>
+        </details>
+        <div class="server-title">
+          <h2 class="heading"><svg><use href="#servers"/></svg>MCP servers <span id="count"></span></h2>
+          <button type="button" class="add" id="add"><svg><use href="#plus"/></svg>Add server</button>
         </div>
+        <div id="servers-list"></div>
+        <p class="empty">Add a server to expose tools, resources, or prompts through your proxy.</p>
+        <a class="jump" href="#preview">View config.json ↓</a>
+      </form>
+
+      <aside id="preview" aria-label="JSON preview">
+        <div class="panel">
+          <div class="toolbar">
+            <h2><svg><use href="#braces"/></svg>config.json</h2>
+            <button type="button" id="copy-btn"><svg><use href="#copy"/></svg><span>Copy</span></button>
+            <button type="button" id="download-btn"><svg><use href="#download"/></svg>Download</button>
+          </div>
+          <pre tabindex="0"><code id="json"></code></pre>
+          <div class="status">
+            <span id="valid"><svg><use href="#check"/></svg>Ready to export</span>
+            <button type="button" id="issue" hidden></button>
+            <span id="lines"></span>
+          </div>
+        </div>
+        <p class="privacy"><svg><use href="#lock"/></svg>Generated locally in your browser. No data is sent.</p>
+      </aside>
     </div>
-    <div class="row mb-5">
-        <div class="col-12 text-center">
-            <p class="lead">Convert the configuration of <strong>mcp-proxy</strong> to the configuration for Claude Code / Codex.</p>
+
+    <section id="documentation">
+      <h2><svg><use href="#book"/></svg>Documentation</h2>
+      <p>mcp-proxy exposes multiple MCP servers through a single HTTP listener. Each server has its own URL.</p>
+      <article class="card">
+        <h3>Quick start</h3>
+        <p>Download <code>config.json</code> above. The example starts a local fetch server with <code>uvx</code>. Install uv first, or replace the example with your own server. Review all commands before running them.</p>
+        <pre><code>go install github.com/tbxark/mcp-proxy@latest
+mcp-proxy -config config.json -check-config
+mcp-proxy -config config.json</code></pre>
+        <p>With the example settings, connect your MCP client to <code>http://localhost:9090/fetch/mcp</code>. Check <code>/_readyz</code> for readiness and <code>/_healthz</code> for liveness.</p>
+        <details>
+          <summary>Proxy settings and routes<svg class="arrow"><use href="#chevron"/></svg></summary>
+          <p><code>mcpProxy</code> sets the listener, public base URL and identity. Use a loopback listen address for local access. Set the base URL to the address clients use, including any reverse proxy path.</p>
+          <p>The proxy transport determines the endpoint suffix. Streamable HTTP uses <code>/&lt;server&gt;/mcp</code> and SSE uses <code>/&lt;server&gt;/sse</code>. Each server can use a different downstream transport.</p>
+        </details>
+        <details>
+          <summary>Adding MCP servers<svg class="arrow"><use href="#chevron"/></svg></summary>
+          <p>Each key in <code>mcpServers</code> is a unique relative path, such as <code>fetch</code> or <code>team/files</code>. For stdio, enter the executable and add each argument separately. Keep paths with spaces in a single argument. Add environment variables as key and value pairs.</p>
+          <p>For Streamable HTTP or SSE, supply the full downstream URL and any request headers. Set a request timeout such as <code>60s</code> to limit how long calls can block. Enable automatic reconnect to retry failed connections.</p>
+        </details>
+        <details>
+          <summary>Authentication, OAuth and filters<svg class="arrow"><use href="#chevron"/></svg></summary>
+          <p>Under Advanced options, set bearer tokens for incoming client requests. Each server inherits proxy options unless you override them. Choosing “No authentication” on a server clears its inherited token list. Allow and block lists replace the corresponding proxy filter.</p>
+          <p>For outgoing requests, use a header such as <code>Authorization</code> with value <code>Bearer ${API_TOKEN}</code>. The proxy expands environment variables by default. The preview and download include any secrets you enter.</p>
+          <p>For OAuth, enable it on the remote server and run <code>mcp-proxy -config config.json -authorize NAME</code> once before startup. Replace <code>NAME</code> with the server key.</p>
+        </details>
+        <details>
+          <summary>Docker deployment<svg class="arrow"><use href="#chevron"/></svg></summary>
+          <p>Set the listen address to <code>:9090</code> inside the container. The example publishes the port only on the host’s loopback interface. Make sure UID 10001 can read the mounted file. The image includes <code>npx</code> and <code>uvx</code>.</p>
+          <pre><code>docker run -d -p 127.0.0.1:9090:9090 \
+  -v "$PWD/config.json:/config/config.json:ro" \
+  ghcr.io/tbxark/mcp-proxy:latest</code></pre>
+        </details>
+      </article>
+      <div class="references">
+        <a href="https://github.com/TBXark/mcp-proxy/blob/master/docs/CONFIGURATION.md" target="_blank" rel="noopener">Configuration reference ↗</a>
+        <a href="https://github.com/TBXark/mcp-proxy/blob/master/docs/USAGE.md" target="_blank" rel="noopener">CLI and usage ↗</a>
+        <a href="https://github.com/TBXark/mcp-proxy/blob/master/docs/DEPLOYMENT.md" target="_blank" rel="noopener">Deployment ↗</a>
+        <a href="#builder">Back to builder ↑</a>
+      </div>
+    </section>
+  </main>
+
+  <template id="server-template">
+    <div class="server card">
+      <details open>
+        <summary>
+          <svg class="transport-icon"><use href="#terminal"/></svg>
+          <strong></strong><span class="tag"></span>
+          <svg class="arrow"><use href="#chevron"/></svg>
+        </summary>
+        <div class="fields">
+          <label>Server name<input name="key" placeholder="my-server"></label>
+          <label>Transport<select name="transportType">
+            <option value="stdio">stdio</option>
+            <option value="streamable-http">Streamable HTTP</option>
+            <option value="sse">SSE</option>
+          </select></label>
+          <div class="wide local">
+            <label>Command<input name="command" placeholder="uvx, npx or a local executable"></label>
+            <div class="collection" data-field="args" data-label="Argument"></div>
+            <div class="collection" data-field="env" data-label="Variable"></div>
+          </div>
+          <div class="wide remote" hidden>
+            <label>Server URL<input name="url" placeholder="https://example.com/mcp"></label>
+            <div class="collection" data-field="headers" data-label="Header"></div>
+            <label class="toggle"><input type="checkbox" name="oauth">Enable OAuth</label>
+            <div class="fields oauth" hidden>
+              <p class="wide hint">Leave credentials blank for dynamic registration. Run <code>-authorize</code> before startup.</p>
+              <label>Client ID<input name="clientId"></label>
+              <label>Client secret<input name="clientSecret" placeholder="${CLIENT_SECRET}"></label>
+              <label class="wide">Scopes (one per line)<textarea name="scopes" rows="2"></textarea></label>
+              <label class="wide">Redirect URI<input name="redirectUri" placeholder="http://localhost:8090/oauth/callback"></label>
+              <label class="wide">Callback listener<input name="callbackListen" placeholder="127.0.0.1:8090"></label>
+              <label class="wide">Authorization metadata URL<input name="authServerMetadataUrl" placeholder="https://example.com/.well-known/oauth-authorization-server"></label>
+              <label class="toggle"><input name="pkceDisabled" type="checkbox">Disable PKCE</label>
+            </div>
+          </div>
+          <label>Request timeout<input name="timeout" placeholder="e.g. 60s"></label>
+          <label class="toggle"><input name="disabled" type="checkbox">Disable server</label>
+          <p class="wide endpoint" hidden>Client endpoint <code></code></p>
         </div>
+        <details class="advanced">
+          <summary><svg class="arrow"><use href="#chevron"/></svg>Advanced options</summary>
+          <div class="options fields"></div>
+        </details>
+      </details>
+      <button type="button" aria-label="Remove server" title="Remove server" class="remove"><svg><use href="#trash"/></svg></button>
     </div>
-    <div class="row converter-container">
-        <div class="col-md-6">
-            <div class="card h-100">
-                <div class="card-header bg-primary text-white">
-                    <h5 class="mb-0">mcp-proxy</h5>
-                </div>
-                <div class="card-body">
-                    <textarea id="fromConfig" class="form-control config-area"
-                              placeholder="Paste mcp-proxy configuration..."></textarea>
-                </div>
-                <div class="card-footer">
-                    <button id="convertBtn" class="btn btn-primary w-100">convert →</button>
-                </div>
-            </div>
-        </div>
-        <div class="col-md-6">
-            <div class="card h-100">
-                <div class="card-header bg-warning text-white d-flex align-items-center justify-content-between">
-                    <h5 class="mb-0" id="targetTitle">Claude Code</h5>
-                    <div class="btn-group btn-group-sm" id="targetSwitch" role="group" aria-label="Target client">
-                        <button type="button" class="btn btn-dark active" data-target="claude-code">Claude Code</button>
-                        <button type="button" class="btn btn-outline-dark" data-target="codex">Codex</button>
-                    </div>
-                </div>
-                <div class="card-body">
-                    <textarea id="targetConfig" class="form-control config-area"
-                              placeholder="The configuration of the converted version will be displayed here...."
-                              readonly></textarea>
-                </div>
-                <div class="card-footer">
-                    <button id="copyBtn" class="btn btn-warning w-100">copy</button>
-                </div>
-            </div>
-        </div>
-    </div>
-    <div class="row mt-5" id="features">
-        <div class="col-12">
-            <h2 class="mb-4">Features</h2>
-            <div class="accordion" id="featuresAccordion">
-                <div class="accordion-item">
-                    <h2 class="accordion-header">
-                        <button class="accordion-button" type="button" data-bs-toggle="collapse"
-                                data-bs-target="#feature1">
-                            Proxy Multiple MCP Clients
-                        </button>
-                    </h2>
-                    <div id="feature1" class="accordion-collapse collapse show" data-bs-parent="#featuresAccordion">
-                        <div class="accordion-body">
-                            Connects to multiple MCP resource servers and aggregates their tools and capabilities.
-                        </div>
-                    </div>
-                </div>
-                <div class="accordion-item">
-                    <h2 class="accordion-header">
-                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                data-bs-target="#feature2">
-                            SSE/Streamable-http Support
-                        </button>
-                    </h2>
-                    <div id="feature2" class="accordion-collapse collapse" data-bs-parent="#featuresAccordion">
-                        <div class="accordion-body">
-                            Supports Server-Sent Events (SSE) and streamable HTTP MCP Servers
-                        </div>
-                    </div>
-                </div>
-                <div class="accordion-item">
-                    <h2 class="accordion-header">
-                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                data-bs-target="#feature3">
-                            Flexible Configuration
-                        </button>
-                    </h2>
-                    <div id="feature3" class="accordion-collapse collapse" data-bs-parent="#featuresAccordion">
-                        <div class="accordion-body">
-                            Supports multiple client types (stdio, sse or streamable-http) with customizable settings.
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-</main>
-<footer class="bg-dark text-white py-4 mt-5">
-    <div class="container">
-        <div class="row">
-            <div class="col-md-6">
-                <h5>mcp-proxy</h5>
-            </div>
-            <div class="col-md-6 text-md-end">
-                <a href="https://github.com/TBXark/mcp-proxy" class="text-white me-3" target="_blank">GitHub</a>
-                <a href="https://github.com/TBXark/mcp-proxy/blob/master/LICENSE" class="text-white" target="_blank">MIT
-                    LICENSE</a>
-            </div>
-        </div>
-    </div>
-</footer>
+  </template>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script>
-    const targetConfigEl = document.getElementById('targetConfig');
-    const fromConfigEl = document.getElementById('fromConfig');
-    let currentTarget = 'claude-code';
-
-    function updateTargetSwitch() {
-        document.querySelectorAll('#targetSwitch [data-target]').forEach(btn => {
-            const active = btn.dataset.target === currentTarget;
-            btn.classList.toggle('active', active);
-            btn.classList.toggle('btn-dark', active);
-            btn.classList.toggle('btn-outline-dark', !active);
-        });
-        document.getElementById('targetTitle').textContent = currentTarget === 'codex' ? 'Codex' : 'Claude Code';
-    }
-
-    function updateOutput() {
-        const fromConfig = JSON.parse(fromConfigEl.value);
-        targetConfigEl.value = currentTarget === 'codex'
-            ? convertToCodex(fromConfig)
-            : JSON.stringify(convertToClaudeCode(fromConfig), null, 2);
-    }
-
-    document.querySelectorAll('#targetSwitch [data-target]').forEach(btn => {
-        btn.addEventListener('click', function () {
-            if (currentTarget === this.dataset.target) return;
-            currentTarget = this.dataset.target;
-            updateTargetSwitch();
-            try {
-                updateOutput();
-            } catch (e) {
-                // keep the previous output when the source config is not valid JSON yet
-            }
-        });
-    });
-
-    document.getElementById('convertBtn').addEventListener('click', function () {
-        try {
-            updateOutput();
-        } catch (e) {
-            alert('Configuration conversion failed:' + e.message);
-        }
-    });
-
-    document.getElementById('copyBtn').addEventListener('click', function () {
-        targetConfigEl.select();
-        document.execCommand('copy');
-        alert('Configuration has been copied to the clipboard.');
-    });
-
-    function collectServers(fromConfig) {
-        const options = fromConfig?.mcpProxy?.options ?? {};
-        const baseURL = fromConfig?.mcpProxy?.baseURL;
-        const mcpServers = fromConfig?.mcpServers ?? {};
-        if (!baseURL || !isValidUrl(baseURL)) {
-            throw new Error('Invalid or missing baseURL in mcpProxy configuration');
-        }
-        const baseUrlObj = new URL(baseURL);
-        const suffix = fromConfig?.mcpProxy?.type === 'sse' ? 'sse' : 'mcp';
-        const servers = [];
-        for (const key of Object.keys(mcpServers)) {
-            if (mcpServers[key]?.options?.disabled === true) {
-                continue;
-            }
-            const url = new URL(baseUrlObj);
-            url.pathname = `${url.pathname.replace(/\/+$/, '')}/${key}/${suffix}`.replace(/\/+/g, '/');
-            const token = mcpServers[key]?.options?.authTokens?.[0] ?? options?.authTokens?.[0];
-            servers.push({key, url: url.toString(), token, suffix});
-        }
-        return servers;
-    }
-
-    function convertToClaudeCode(fromConfig) {
-        const config = {
-            mcpServers: {}
-        };
-        for (const server of collectServers(fromConfig)) {
-            const target = {
-                type: server.suffix === 'mcp' ? 'http' : 'sse',
-                url: server.url
-            };
-            if (server.token) {
-                target.headers = {
-                    Authorization: `Bearer ${server.token}`
-                };
-            }
-            config.mcpServers[server.key] = target;
-        }
-        return config;
-    }
-
-    function convertToCodex(fromConfig) {
-        if (fromConfig?.mcpProxy?.type === 'sse') {
-            return '# Codex only supports streamable HTTP MCP servers.\n' +
-                '# Set mcpProxy.type to "streamable-http" to generate a Codex config.';
-        }
-        const lines = [];
-        for (const server of collectServers(fromConfig)) {
-            lines.push(`[mcp_servers.${tomlKey(server.key)}]`);
-            lines.push(`url = ${tomlString(server.url)}`);
-            if (server.token) {
-                lines.push('');
-                lines.push(`[mcp_servers.${tomlKey(server.key)}.http_headers]`);
-                lines.push(`Authorization = ${tomlString(`Bearer ${server.token}`)}`);
-            }
-            lines.push('');
-        }
-        return lines.join('\n').trimEnd() + '\n';
-    }
-
-    function tomlKey(key) {
-        return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
-    }
-
-    function tomlString(value) {
-        return JSON.stringify(value);
-    }
-
-    function isValidUrl(urlString) {
-        try {
-            new URL(urlString);
-            return true;
-        } catch (error) {
-            return false;
-        }
-    }
-
-    async function main() {
-        const fromConfig = await fetch("https://raw.githubusercontent.com/TBXark/mcp-proxy/refs/heads/master/config.json").then(r => r.text())
-        fromConfigEl.value = fromConfig;
-        updateOutput();
-    }
-
-    main().catch(console.error);
-</script>
+  <template id="options-template">
+    <label>Ping interval<input name="pingInterval" placeholder="30s"></label>
+    <label>Auto reconnect<select name="autoReconnect"></select></label>
+    <label>Retry interval<input name="reconnectInterval" placeholder="15s"></label>
+    <label>Request logging<select name="logEnabled"></select></label>
+    <label>Fail on startup error<select name="panicIfInvalid"></select></label>
+    <label class="wide">Client authentication<select name="auth">
+      <option value="off">No authentication</option>
+      <option value="tokens">Require bearer token</option>
+    </select></label>
+    <label class="wide" hidden>Bearer tokens (one per line)<textarea name="authTokens" placeholder="${PROXY_TOKEN}" rows="2"></textarea></label>
+  </template>
+  <div id="notice" hidden role="status"><span></span><button type="button" hidden>Undo</button></div>
 </body>
 </html>

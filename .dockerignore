@@ -1,8 +1,8 @@
-.idea
-.github
-build
-docs
-.gitattributes
-/config.json
-/docker-compose.yaml
-/README.md
+*
+!go.mod
+!go.sum
+!/*.go
+!internal/
+internal/**
+!internal/**/*.go
+**/*_test.go
