@@ -3,7 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>mcp-proxy · Configuration builder and documentation</title>
+  <script>
+    // Apply the saved theme before the first paint, including when opened as a local file.
+    const themeKey = "mcp-proxy.theme";
+    try {
+      const saved = localStorage.getItem(themeKey);
+      if (saved === "light" || saved === "dark") document.documentElement.style.colorScheme = saved;
+    } catch { /* Storage can be unavailable in private browsing. */ }
+  </script>
   <link rel="stylesheet" href="style.css">
   <script defer src="builder.js"></script>
 </head>
@@ -18,6 +27,9 @@
       <path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.3-1.7-1.3-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.12-3.08 0 0 .98-.32 3.19 1.19a11.1 11.1 0 0 1 5.82 0c2.21-1.51 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
     </symbol>
     <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
     <symbol id="tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/></symbol>
     <symbol id="servers" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h1M6 17.5h1"/></symbol>
@@ -35,9 +47,16 @@
   <header>
     <nav class="wrap">
       <a class="brand" href="#builder"><svg><use href="#layers"/></svg>mcp-proxy</a>
-      <a class="build-link" href="#builder"><svg><use href="#tune"/></svg>Config builder</a>
-      <a class="docs-link" href="#documentation"><svg><use href="#book"/></svg>Documentation</a>
-      <a class="repo" href="https://github.com/TBXark/mcp-proxy" target="_blank" rel="noopener"><svg><use href="#github"/></svg>GitHub<svg><use href="#external"/></svg></a>
+      <div class="nav-links">
+        <a class="build-link" href="#builder"><svg><use href="#tune"/></svg>Config builder</a>
+        <a class="docs-link" href="#documentation"><svg><use href="#book"/></svg>Documentation</a>
+      </div>
+      <a class="repo" href="https://github.com/TBXark/mcp-proxy" target="_blank" rel="noopener" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span><svg><use href="#external"/></svg></a>
+      <fieldset id="theme" aria-label="Color theme" hidden>
+        <label title="Light"><input type="radio" name="theme" value="light" aria-label="Light"><svg><use href="#sun"/></svg></label>
+        <label title="Dark"><input type="radio" name="theme" value="dark" aria-label="Dark"><svg><use href="#moon"/></svg></label>
+        <label title="Use system theme"><input type="radio" name="theme" value="system" aria-label="System" checked><svg><use href="#monitor"/></svg></label>
+      </fieldset>
     </nav>
   </header>
 

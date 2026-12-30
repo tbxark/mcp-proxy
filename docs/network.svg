@@ -1,4 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 156" fill="none">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      #dots circle { fill: #38547d }
+      #socket rect:first-child { fill: #142b50 }
+      #socket rect:last-child { fill: #172b49; stroke: #4069ae }
+      #node { stroke: #13203a }
+      .symbols { stroke: #93bcff }
+      .shadow { fill: #103175; stroke: #163470 }
+    }
+  </style>
   <defs>
     <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
       <circle cx="8" cy="8" r=".95" fill="#a6bde9"/>
@@ -38,10 +48,10 @@
   <use href="#node" x="145" y="29"/><use href="#node" x="177" y="79"/>
   <use href="#node" x="159" y="120"/><use href="#node" x="324" y="38"/>
   <use href="#node" x="363" y="79"/><use href="#node" x="337" y="126"/>
-  <path d="m183 104 58-30 59 30-59 32Z" stroke="#bfd7ff" stroke-width="12" fill="#cbdfff" stroke-linejoin="round" opacity=".48"/>
+  <path class="shadow" d="m183 104 58-30 59 30-59 32Z" stroke="#bfd7ff" stroke-width="12" fill="#cbdfff" stroke-linejoin="round" opacity=".48"/>
   <use href="#unit" x="241" y="90"/><use href="#unit" x="241" y="70"/><use href="#unit" x="241" y="50"/>
   <path d="m231 44-13 6 13 6m20-12 13 6-13 6m-6-14-8 16" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <g stroke="#4577e9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <g class="symbols" stroke="#4577e9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
     <g transform="translate(105 29)"><use href="#socket" stroke="none"/><path d="m-8-6 5 5-5 5m8 0h7"/></g>
     <g transform="translate(70 79)"><use href="#socket" stroke="none"/><circle cy="-1" r="9"/><ellipse cy="-1" rx="3.5" ry="9"/><path d="M-9-1H9"/></g>
     <g transform="translate(105 127)"><use href="#socket" stroke="none"/><ellipse cy="-7" rx="8" ry="3"/><path d="M-8-7V5a8 3 0 0 0 16 0V-7M-8-1a8 3 0 0 0 16 0"/></g>

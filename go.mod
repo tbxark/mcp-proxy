@@ -3,7 +3,7 @@ module github.com/tbxark/mcp-proxy
 go 1.26.8
 
 require (
-	github.com/go-sphere/confstore v0.0.6
+	github.com/go-sphere/confstore v0.1.0-rc.1
 	github.com/mark3labs/mcp-go v1.10.0
 	github.com/tbxark/optional-go v0.0.2
 )

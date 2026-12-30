@@ -1,5 +1,18 @@
 "use strict";
 
+const theme = document.querySelector("#theme");
+const rootStyle = document.documentElement.style;
+theme.querySelector(`[value="${rootStyle.colorScheme || "system"}"]`).checked = true;
+theme.hidden = false;
+theme.onchange = event => {
+  const choice = event.target.value;
+  rootStyle.colorScheme = choice === "system" ? "" : choice;
+  try {
+    if (choice === "system") localStorage.removeItem(themeKey);
+    else localStorage.setItem(themeKey, choice);
+  } catch { /* The current page still uses the selected theme. */ }
+};
+
 const editor = document.querySelector("#editor");
 const proxy = document.querySelector("#proxy");
 const servers = document.querySelector("#servers-list");
