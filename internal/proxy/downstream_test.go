@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -47,6 +48,14 @@ type rawDownstream struct {
 	resourceNames     map[string]string // resource URI -> name; the URI when unset
 	hangMethods       map[string]bool   // methods that accept and never answer
 
+	// Skills extension controls; see skills_test.go.
+	extensions       map[string]any   // capabilities.extensions on initialize when set
+	skills           []map[string]any // answers skills/list and skills/get
+	skillsErrorCode  int              // JSON-RPC error answered to skills/* when non-zero
+	skillsNextCursor string           // nextCursor of skills/list when set
+	skillsCursors    []string         // cursor of every skills/list received
+	skillsCalls      int              // skills/* requests received
+
 	server *httptest.Server
 }
 
@@ -66,7 +75,8 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				URI string `json:"uri"`
+				URI    string `json:"uri"`
+				Cursor string `json:"cursor"`
 			} `json:"params"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -77,6 +87,15 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 			// A notification (e.g. notifications/initialized): accept it.
 			w.WriteHeader(http.StatusAccepted)
 			return
+		}
+
+		if strings.HasPrefix(req.Method, "skills/") {
+			d.mu.Lock()
+			d.skillsCalls++
+			if req.Method == "skills/list" {
+				d.skillsCursors = append(d.skillsCursors, req.Params.Cursor)
+			}
+			d.mu.Unlock()
 		}
 
 		if d.shouldHang(req.Method) {
@@ -93,11 +112,29 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 			})
 		}
 
+		d.mu.Lock()
+		extensions, skills := d.extensions, d.skills
+		errorCode, nextCursor := d.skillsErrorCode, d.skillsNextCursor
+		d.mu.Unlock()
+		if errorCode != 0 && strings.HasPrefix(req.Method, "skills/") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   map[string]any{"code": errorCode, "message": "downstream says no"},
+			})
+			return
+		}
+
 		switch req.Method {
 		case "initialize":
+			capabilities := map[string]any{}
+			if extensions != nil {
+				capabilities["extensions"] = extensions
+			}
 			writeResult(map[string]any{
 				"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
-				"capabilities":    map[string]any{},
+				"capabilities":    capabilities,
 				"serverInfo":      map[string]string{"name": "downstream", "version": "1"},
 			})
 		case "tools/list":
@@ -165,6 +202,24 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 				templates = []map[string]any{}
 			}
 			writeResult(map[string]any{"resourceTemplates": templates})
+		case "skills/list":
+			if skills == nil {
+				writeResult(map[string]any{})
+				return
+			}
+			result := map[string]any{"skills": skills}
+			if nextCursor != "" {
+				result["nextCursor"] = nextCursor
+			}
+			writeResult(result)
+		case "skills/get":
+			for _, skill := range skills {
+				if skill["uri"] == req.Params.URI {
+					writeResult(map[string]any{"skill": skill})
+					return
+				}
+			}
+			writeResult(map[string]any{})
 		default:
 			writeResult(map[string]any{})
 		}
