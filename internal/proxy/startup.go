@@ -90,6 +90,10 @@ func (d *daemon) mount(name string, r *route, c *downstream) {
 	if opts != nil && len(opts.AuthTokens) > 0 {
 		middlewares = append(middlewares, newAuthMiddleware(opts.AuthTokens))
 	}
+	// Last, so host guard and auth run before it answers anything.
+	if d.cfg.Proxy.Type == config.ProxyStreamableHTTP {
+		middlewares = append(middlewares, skillsMiddleware(c))
+	}
 	// Keep escaped spaces and braces in the public prefix literal for ServeMux.
 	pattern := path.Join("/", d.baseURL.EscapedPath(), config.ServerRoute(name)) + "/"
 	slog.Info("Handling requests", "client", label)

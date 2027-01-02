@@ -196,6 +196,7 @@ func (c *downstream) connect(ctx context.Context, previous *client.Client) error
 	// First connect only: later, server.WithInstructions races handleInitialize.
 	if !c.hasConnected {
 		forwardInstructions(c.mcpServer, initResult)
+		forwardSkillsExtension(c.mcpServer, initResult)
 	}
 
 	if err := c.publish(raw, stopSubscription); err != nil {
