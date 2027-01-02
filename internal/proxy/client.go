@@ -44,6 +44,9 @@ type downstream struct {
 	mcpServer  *server.MCPServer
 	pingDone   chan struct{}
 
+	// The same route filter governs the registered catalog and live skills.
+	resourceFilter func(...string) bool
+
 	// blockedURIs holds the normalized URIs a block-mode resourceFilter hides,
 	// checked again on every read (see resourceReadAllowed). nil means no
 	// block-mode filter. Rebuilt on every catalog registration.
@@ -91,6 +94,7 @@ func openDownstream(name string, conf *config.Server, credentials *oauth.Credent
 	// so a missing command fails at startup rather than on first use.
 	// Block listed URIs from the start, so a read through a template is refused
 	// even if listing the downstream's resources fails.
+	c.resourceFilter = resourceFilterFunc(c.name, c.conf.Options)
 	c.setBlockedURIs(nil)
 	raw, err := c.buildRawClient()
 	if err != nil {
@@ -196,7 +200,6 @@ func (c *downstream) connect(ctx context.Context, previous *client.Client) error
 	// First connect only: later, server.WithInstructions races handleInitialize.
 	if !c.hasConnected {
 		forwardInstructions(c.mcpServer, initResult)
-		forwardSkillsExtension(c.mcpServer, initResult)
 	}
 
 	if err := c.publish(raw, stopSubscription); err != nil {

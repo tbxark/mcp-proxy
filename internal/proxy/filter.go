@@ -2,7 +2,11 @@ package proxy
 
 import (
 	"log/slog"
+	"net/url"
+	"path"
 	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/tbxark/mcp-proxy/internal/config"
 )
@@ -22,9 +26,8 @@ func toolFilterFunc(name string, options *config.Options) func(string) bool {
 	return func(toolName string) bool { return filter(toolName) }
 }
 
-// resourceFilterFunc builds the resource and resource-template exposure
-// predicate. It is called with every key an entry can be listed under (URI and
-// name for a resource, uriTemplate and name for a template).
+// resourceFilterFunc matches each resource, template or skill by its URI
+// (uriTemplate for a template) and name.
 func resourceFilterFunc(name string, options *config.Options) func(...string) bool {
 	if options == nil {
 		return func(...string) bool { return true }
@@ -83,6 +86,38 @@ func catalogFilterFunc(name, field, kind string, filter *config.Filter) func(...
 		slog.Warn("Unknown "+field+" mode, hiding all "+kind+"s", "client", name, "mode", mode)
 		return func(...string) bool { return false }
 	}
+}
+
+// skills/get can address an unlisted skill. The SDK requires its name
+// to match the final directory of the SKILL.md URI, which can be the host
+// (skill://demo/SKILL.md) or a path segment (skill://team/demo/SKILL.md).
+func (c *downstream) skillRequestAllowed(uri string) bool {
+	if c.conf.Options == nil || c.conf.Options.ResourceFilter == nil {
+		return true
+	}
+	u, err := url.Parse(uri)
+	if err != nil || !strings.HasSuffix(u.Path, "/SKILL.md") {
+		return false
+	}
+	name := u.Host
+	if dir := path.Dir(u.Path); dir != "/" {
+		name = path.Base(dir)
+	}
+	return c.resourceFilter(uri, name) && c.resourceReadAllowed(uri)
+}
+
+// A skill is one catalog entry. If the manifest references a blocked file,
+// hide the whole entry to preserve the integrity of the manifest.
+func (c *downstream) skillVisible(skill mcp.Skill) bool {
+	if !c.resourceFilter(skill.URI, skill.Name()) || !c.resourceReadAllowed(skill.URI) {
+		return false
+	}
+	for _, file := range skill.Resources.Files {
+		if file.URI != skill.URI && !c.resourceReadAllowed(file.URI) {
+			return false
+		}
+	}
+	return true
 }
 
 // resourceReadAllowed reports whether a concrete URI may be read. Listed

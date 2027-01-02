@@ -221,7 +221,7 @@ the old one once the sign-in is approved.
   - `mode: "allow"` exposes only the listed tools and requires a non-empty `list`.
     `mode: "block"` hides the listed tools. The filter applies to tools only;
     use `resourceFilter` and `promptFilter` for the rest of the catalog.
-- `resourceFilter` (object): Selectively expose resources and resource templates.
+- `resourceFilter` (object): Selectively expose resources, resource templates and skills.
   Same shape as `toolFilter` (`mode` and `list`). A list entry matches a resource by
   its `uri` or `name`, and a resource template by its `uriTemplate` or `name`.
   In `block` mode a read is also refused when it targets a hidden resource (listed by
@@ -233,6 +233,14 @@ the old one once the sign-in is approved.
   spellings to the same resource can still serve it; use `allow` mode when the filter
   is a security boundary. In `allow` mode, allowing a template allows every URI it
   matches, including resources that are not allowed individually.
+
+  For [skills](USAGE.md#skills), both `skills/list` and `skills/get` match the
+  `SKILL.md` URI or the skill's frontmatter `name`. For example, an allow list
+  containing `demo-skill` exposes that skill's metadata and file manifest.
+  Reading the files still requires an allowed resource or template. In block
+  mode, blocking the `SKILL.md` URI or any file in the manifest hides the
+  entire entry. To hide the entry and prevent reads of its main file, block
+  the `SKILL.md` URI.
 - `promptFilter` (object): Selectively expose prompts by name. Same shape as
   `toolFilter`.
 - `disabled` (bool): Enable or disable this server. Disabled servers are skipped at startup.

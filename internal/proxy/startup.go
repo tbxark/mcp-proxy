@@ -92,6 +92,7 @@ func (d *daemon) mount(name string, r *route, c *downstream) {
 	}
 	// Last, so host guard and auth run before it answers anything.
 	if d.cfg.Proxy.Type == config.ProxyStreamableHTTP {
+		r.mcpServer.GetHooks().AddAfterDiscover(c.advertiseSkills)
 		middlewares = append(middlewares, skillsMiddleware(c))
 	}
 	// Keep escaped spaces and braces in the public prefix literal for ServeMux.

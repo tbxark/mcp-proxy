@@ -83,8 +83,11 @@ func newSessionDownstream(t *testing.T) *sessionDownstream {
 				"id":      req.ID,
 				"result": map[string]any{
 					"protocolVersion": mcp.ProtocolVersion20250618,
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-					"serverInfo":      map[string]string{"name": "stateful-downstream", "version": "1"},
+					"capabilities": map[string]any{
+						"tools":      map[string]any{},
+						"extensions": map[string]any{mcp.ExtensionSkills: map[string]any{}},
+					},
+					"serverInfo": map[string]string{"name": "stateful-downstream", "version": "1"},
 				},
 			})
 			return
@@ -112,6 +115,10 @@ func newSessionDownstream(t *testing.T) *sessionDownstream {
 
 		result := map[string]any{}
 		switch req.Method {
+		case "skills/get":
+			result["skill"] = skillFixture()
+		case "skills/list":
+			result["skills"] = []map[string]any{skillFixture()}
 		case "tools/list":
 			result["tools"] = []map[string]any{{"name": "echo", "inputSchema": map[string]any{"type": "object"}}}
 		case "tools/call":

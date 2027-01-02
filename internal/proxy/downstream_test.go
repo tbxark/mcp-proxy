@@ -54,6 +54,7 @@ type rawDownstream struct {
 	skillsErrorCode  int              // JSON-RPC error answered to skills/* when non-zero
 	skillsNextCursor string           // nextCursor of skills/list when set
 	skillsCursors    []string         // cursor of every skills/list received
+	skillsMeta       *mcp.Meta        // metadata from the last skills request
 	skillsCalls      int              // skills/* requests received
 
 	server *httptest.Server
@@ -75,8 +76,9 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params struct {
-				URI    string `json:"uri"`
-				Cursor string `json:"cursor"`
+				URI    string    `json:"uri"`
+				Cursor string    `json:"cursor"`
+				Meta   *mcp.Meta `json:"_meta"`
 			} `json:"params"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -92,6 +94,7 @@ func newRawDownstream(t *testing.T) *rawDownstream {
 		if strings.HasPrefix(req.Method, "skills/") {
 			d.mu.Lock()
 			d.skillsCalls++
+			d.skillsMeta = req.Params.Meta
 			if req.Method == "skills/list" {
 				d.skillsCursors = append(d.skillsCursors, req.Params.Cursor)
 			}

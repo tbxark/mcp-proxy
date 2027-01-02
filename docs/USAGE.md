@@ -74,6 +74,19 @@ Tool calls and prompts support [requests for input](CONFIGURATION.md#requests-fo
 when both sides use MCP 2026-07-28 or later. Legacy server-initiated requests
 are unsupported.
 
+## Skills
+
+Clients using MCP 2026-07-28 over Streamable HTTP can discover skills on each
+route. When the connected server declares `io.modelcontextprotocol/skills`,
+`server/discover` advertises the extension automatically. Discover again after
+a downstream reconnect to see updated capabilities.
+
+Use `skills/list` to browse a page of entries, `skills/get` to look up a skill
+by its `SKILL.md` URI, and `resources/read` to read its files. Follow
+`nextCursor` even when [resourceFilter](CONFIGURATION.md#mcpservers) hides
+every entry on a page. The proxy does not advertise `directoryRead` or expose
+the Skills methods to SSE or legacy clients.
+
 ## Health checks
 
 Two unauthenticated endpoints are always served for liveness/readiness probes

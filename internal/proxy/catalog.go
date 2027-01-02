@@ -157,11 +157,10 @@ func (c *downstream) addResourcesToServer(ctx context.Context, mcpServer *server
 	if listed == nil {
 		return errors.New("empty ListResources response")
 	}
-	filterFunc := resourceFilterFunc(c.name, c.conf.Options)
 	resources := make([]server.ServerResource, 0, len(listed.Resources))
 	var hidden []string
 	for _, resource := range listed.Resources {
-		if !filterFunc(resource.URI, resource.Name) {
+		if !c.resourceFilter(resource.URI, resource.Name) {
 			hidden = append(hidden, resource.URI)
 			continue
 		}
@@ -193,7 +192,6 @@ func (c *downstream) addResourceTemplatesToServer(ctx context.Context, mcpServer
 	if listed == nil {
 		return errors.New("empty ListResourceTemplates response")
 	}
-	filterFunc := resourceFilterFunc(c.name, c.conf.Options)
 	resourceTemplates := make([]server.ServerResourceTemplate, 0, len(listed.ResourceTemplates))
 	for _, resourceTemplate := range listed.ResourceTemplates {
 		// A downstream that omits uriTemplate (or sends null) decodes to a
@@ -205,7 +203,7 @@ func (c *downstream) addResourceTemplatesToServer(ctx context.Context, mcpServer
 			slog.Warn("Skipping resource template without a uriTemplate", "client", c.name, "template", resourceTemplate.Name)
 			continue
 		}
-		if !filterFunc(resourceTemplate.URITemplate.Raw(), resourceTemplate.Name) {
+		if !c.resourceFilter(resourceTemplate.URITemplate.Raw(), resourceTemplate.Name) {
 			continue
 		}
 		slog.Debug("Adding resource template", "client", c.name, "template", resourceTemplate.Name)

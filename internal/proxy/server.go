@@ -28,6 +28,7 @@ func newRoute(name string, proxy *config.Proxy) (*route, error) {
 		server.WithToolCapabilities(true),
 		server.WithPromptCapabilities(true),
 		server.WithRecovery(),
+		server.WithHooks(&server.Hooks{}),
 	}
 	mcpServer := server.NewMCPServer(
 		name,

@@ -6,12 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 
+	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
-
-	"github.com/tbxark/mcp-proxy/internal/redact"
 )
 
 // mcp-go's server has no skills handlers, so the proxy declares the extension
@@ -20,22 +20,19 @@ import (
 // maxSkillsBody bounds a skills request: an id, a cursor or URI, and _meta.
 const maxSkillsBody = 64 << 10
 
-// forwardSkillsExtension declares the skills extension when the downstream
-// does. The declaration stays empty: optional features such as directoryRead
-// are not forwarded.
-func forwardSkillsExtension(mcpServer *server.MCPServer, res *mcp.InitializeResult) {
-	if mcpServer == nil || res == nil {
-		return
+// Advertise only on modern Streamable HTTP discovery. Each response gets
+// its own snapshot so reconnects never mutate shared server capabilities.
+// Leave out directoryRead, which the proxy cannot serve.
+func (c *downstream) advertiseSkills(_ context.Context, _ any, _ *mcp.DiscoverRequest, result *mcp.DiscoverResult) {
+	if servesSkills(c.getClient()) {
+		extensions := make(map[string]any, len(result.Capabilities.Extensions)+1)
+		maps.Copy(extensions, result.Capabilities.Extensions)
+		extensions[mcp.ExtensionSkills] = map[string]any{}
+		result.Capabilities.Extensions = extensions
 	}
-	if _, ok := res.Capabilities.Extensions[mcp.ExtensionSkills]; !ok {
-		return
-	}
-	server.WithExtensions(map[string]any{mcp.ExtensionSkills: map[string]any{}})(mcpServer)
 }
 
-// servesSkills reports whether the live downstream declares the extension.
-func (c *downstream) servesSkills() bool {
-	cl := c.getClient()
+func servesSkills(cl *client.Client) bool {
 	if cl == nil {
 		return false
 	}
@@ -52,7 +49,7 @@ func skillsMiddleware(c *downstream) middleware {
 			method := mcp.MCPMethod(r.Header.Get(mcp.HeaderMethod))
 			if r.Method != http.MethodPost ||
 				(method != mcp.MethodSkillsList && method != mcp.MethodSkillsGet) ||
-				!c.servesSkills() {
+				!servesSkills(c.getClient()) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -102,16 +99,18 @@ func (c *downstream) serveSkills(w http.ResponseWriter, r *http.Request, method 
 		writeSkillsError(w, nil, http.StatusBadRequest, mcp.PARSE_ERROR, "cannot read request body")
 		return
 	}
-	if !json.Valid(body) {
+	var request struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  mcp.MCPMethod   `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	err = json.Unmarshal(body, &request)
+	if _, malformed := errors.AsType[*json.SyntaxError](err); malformed {
 		writeSkillsError(w, nil, http.StatusBadRequest, mcp.PARSE_ERROR, "request body is not JSON")
 		return
 	}
-	var request struct {
-		ID     json.RawMessage `json:"id"`
-		Method mcp.MCPMethod   `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(body, &request); err != nil {
+	if err != nil || request.JSONRPC != mcp.JSONRPC_VERSION {
 		writeSkillsError(w, nil, http.StatusBadRequest, mcp.INVALID_REQUEST, "invalid request")
 		return
 	}
@@ -120,69 +119,94 @@ func (c *downstream) serveSkills(w http.ResponseWriter, r *http.Request, method 
 		return
 	}
 
-	var params struct {
-		URI    string     `json:"uri"`
-		Cursor mcp.Cursor `json:"cursor"`
-		Meta   *mcp.Meta  `json:"_meta"`
-	}
-	var paramsErr error
-	if len(request.Params) > 0 {
-		paramsErr = json.Unmarshal(request.Params, &params)
-	}
-	version := r.Header.Get(mcp.HeaderProtocolVersion)
-	// IsModernProtocol alone accepts any later date, known to mcp-go or not.
-	modern := mcp.IsModernProtocol(version) && mcp.IsValidProtocolVersion(version)
-	if request.Method != method || params.Meta.ProtocolVersion() != version || !modern {
-		writeSkillsError(w, request.ID, http.StatusBadRequest, mcp.HEADER_MISMATCH,
-			"request headers do not match a modern request body")
+	var params skillsParams
+	if err := json.Unmarshal(request.Params, &params); err != nil || params.Meta.ProtocolVersion() == "" {
+		writeSkillsError(w, request.ID, http.StatusBadRequest, mcp.INVALID_PARAMS, "invalid skills params or missing protocol version")
 		return
 	}
-	if paramsErr != nil || (method == mcp.MethodSkillsGet && params.URI == "") {
+	version := params.Meta.ProtocolVersion()
+	if request.Method != method || r.Header.Get(mcp.HeaderProtocolVersion) != version || r.Header.Get(mcp.HeaderLastEventID) != "" {
+		writeSkillsError(w, request.ID, http.StatusBadRequest, mcp.HEADER_MISMATCH, "invalid headers for skills request")
+		return
+	}
+	if !mcp.IsValidProtocolVersion(version) {
+		rpcErr := mcp.UnsupportedProtocolVersionError{Version: version, Supported: mcp.ValidProtocolVersions}.JSONRPCError()
+		writeSkillsResponse(w, http.StatusBadRequest, skillsResponse{ID: request.ID, Error: &rpcErr.Error})
+		return
+	}
+	if !mcp.IsModernProtocol(version) {
+		writeSkillsError(w, request.ID, http.StatusBadRequest, mcp.HEADER_MISMATCH, "skills require a modern request")
+		return
+	}
+	if params.Meta.ClientCapabilities() == nil || (method == mcp.MethodSkillsGet && params.URI == "") {
 		writeSkillsError(w, request.ID, http.StatusBadRequest, mcp.INVALID_PARAMS, "invalid params")
 		return
 	}
 
-	result, err := c.requestSkills(r.Context(), method, params.URI, params.Cursor)
+	params.Meta = stripHopMeta(params.Meta)
+	result, err := forwardWithRecovery(r.Context(), c, func(ctx context.Context, cl *client.Client) (any, error) {
+		return c.requestSkills(ctx, cl, method, params)
+	})
 	if err != nil {
 		status, code := http.StatusOK, mcp.INTERNAL_ERROR
 		switch {
+		case errors.Is(err, mcp.ErrResourceNotFound):
+			writeSkillsError(w, request.ID, http.StatusOK, mcp.RESOURCE_NOT_FOUND, "skill not found")
+			return
 		case errors.Is(err, mcp.ErrInvalidParams):
 			status, code = http.StatusBadRequest, mcp.INVALID_PARAMS
 		case errors.Is(err, mcp.ErrMethodNotFound):
 			status, code = http.StatusNotFound, mcp.METHOD_NOT_FOUND
 		}
-		slog.Warn("Skills request failed", "client", c.name, "method", method, "err", redact.Error(err))
-		writeSkillsError(w, request.ID, status, code, redact.Error(err).Error())
+		slog.Warn("Skills request failed", "client", c.name, "method", method, "err", err)
+		message := err.Error()
+		if code == mcp.INTERNAL_ERROR {
+			message = "downstream skills request failed"
+		}
+		writeSkillsError(w, request.ID, status, code, message)
 		return
 	}
 	writeSkillsResponse(w, http.StatusOK, skillsResponse{ID: request.ID, Result: result})
 }
 
-// requestSkills relays one skills request to the live downstream and completes
-// the result envelope a modern caller requires.
-func (c *downstream) requestSkills(ctx context.Context, method mcp.MCPMethod, uri string, cursor mcp.Cursor) (any, error) {
-	cl := c.getClient()
-	if cl == nil {
-		return nil, errors.New("downstream is not connected")
-	}
-	ctx, cancel := c.withRequestTimeout(ctx)
-	defer cancel()
+type skillsParams struct {
+	URI    string     `json:"uri"`
+	Cursor mcp.Cursor `json:"cursor"`
+	Meta   *mcp.Meta  `json:"_meta"`
+}
 
+// Recheck support on the actual client, including after session recovery.
+func (c *downstream) requestSkills(ctx context.Context, cl *client.Client, method mcp.MCPMethod, params skillsParams) (any, error) {
+	if !servesSkills(cl) {
+		return nil, mcp.ErrMethodNotFound
+	}
 	if method == mcp.MethodSkillsList {
 		var request mcp.ListSkillsRequest
-		request.Params.Cursor = cursor
+		request.Params.Cursor = params.Cursor
+		request.Params.Meta = params.Meta
 		result, err := cl.ListSkillsByPage(ctx, request)
 		if err != nil {
 			return nil, err
 		}
+		// Keep the downstream cursor even when the whole page is hidden.
+		result.Skills = slices.DeleteFunc(result.Skills, func(skill mcp.Skill) bool {
+			return !c.skillVisible(skill)
+		})
 		completeSkillsResult(&result.CacheableResult)
 		return result, nil
 	}
+	if !c.skillRequestAllowed(params.URI) {
+		return nil, mcp.ErrResourceNotFound
+	}
 	var request mcp.GetSkillRequest
-	request.Params.URI = uri
+	request.Params.URI = params.URI
+	request.Params.Meta = params.Meta
 	result, err := cl.GetSkill(ctx, request)
 	if err != nil {
 		return nil, err
+	}
+	if !c.skillVisible(result.Skill) {
+		return nil, mcp.ErrResourceNotFound
 	}
 	completeSkillsResult(&result.CacheableResult)
 	return result, nil

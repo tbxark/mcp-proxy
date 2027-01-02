@@ -20,19 +20,26 @@ type forwardedResult interface {
 	NeedsInput() bool
 }
 
-// forward applies the per-request timeout and retries once if the
-// downstream lost its session before processing the request.
+// forward handles tools, prompts and resources that can request another round.
 func forward[T forwardedResult](
 	ctx context.Context, c *downstream, params *mcp.MultiRoundTripParams,
 	do func(context.Context, *client.Client) (T, error),
 ) (T, error) {
+	return forwardWithRecovery(ctx, c, func(ctx context.Context, cl *client.Client) (T, error) {
+		return sendRequest(ctx, cl, params, do)
+	})
+}
+
+// forwardWithRecovery bounds each attempt and retries once only when the
+// downstream rejected the request because its session had ended.
+func forwardWithRecovery[T any](ctx context.Context, c *downstream, do func(context.Context, *client.Client) (T, error)) (T, error) {
 	var zero T
 	cl := c.getClient()
 	if cl == nil {
 		return zero, errors.New("downstream is not connected")
 	}
 	callCtx, cancel := c.withRequestTimeout(ctx)
-	result, err := sendRequest(callCtx, cl, params, do)
+	result, err := do(callCtx, cl)
 	cancel()
 	if err == nil {
 		return result, nil
@@ -40,7 +47,7 @@ func forward[T forwardedResult](
 	if live := c.recoverSession(cl, err); live != nil {
 		retryCtx, retryCancel := c.withRequestTimeout(ctx)
 		defer retryCancel()
-		result, err = sendRequest(retryCtx, live, params, do)
+		result, err = do(retryCtx, live)
 	}
 	return result, redact.Error(err)
 }
